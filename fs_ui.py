@@ -781,7 +781,11 @@ def render_nce(company_name, active_fy=None):
             with st.expander("🏢 Entity & period", expanded=False):
                 r1 = st.columns([2, 1, 1])
                 m_name = r1[0].text_input("Name of entity", e.get('name') or company_name, key="fs_m_name")
-                _types = fs_grouping.ENTITY_TYPE_OPTIONS
+                # Keep a type chosen in Manage companies (e.g. a company) so saving
+                # here never silently turns it into a Partnership Firm.
+                _types = list(fs_grouping.ENTITY_TYPE_OPTIONS)
+                if e.get('type') and e.get('type') not in _types:
+                    _types.append(e.get('type'))
                 m_type = r1[1].selectbox("Type", _types, index=_idx(_types, e.get('type'), 1),
                                          key="fs_m_type")
                 m_pan = r1[2].text_input("PAN", e.get('pan', ''), key="fs_m_pan")

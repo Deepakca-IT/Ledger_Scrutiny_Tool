@@ -6,9 +6,15 @@ import paths
 
 def get_branch_name(filename):
     """
-    Extracts branch name from filename.
+    Extracts branch name from filename (the whole stem, underscores back to spaces).
     Example: Bangalore_Transactions.csv → Bangalore
+             HO_Mumbai_MasterData.csv  → HO Mumbai
+    (It used to keep only the text before the first underscore, so 'HO Mumbai'
+    and 'HO Pune' both became 'HO'.)
     """
+    for suffix in ("_Transactions.csv", "_MasterData.csv"):
+        if filename.endswith(suffix):
+            return filename[:-len(suffix)].replace('_', ' ')
     return filename.split('_')[0]
 
 
@@ -18,7 +24,8 @@ def load_master_data(folder_path):
     Key = Branch Name
     """
     master_data = {}
-    all_files = [f for f in os.listdir(folder_path) if f.endswith("_MasterData.csv")]
+    all_files = [f for f in os.listdir(folder_path)
+                 if f.endswith("_MasterData.csv") and not f.startswith("PrevYear_")]
 
     for file in all_files:
         branch_name = get_branch_name(file)
@@ -41,7 +48,9 @@ def consolidate_files(folder_path, file_suffix, master_data=None):
     Adds Branch column.
     Optionally merges IncomeTaxNumber from MasterData.
     """
-    all_files = [f for f in os.listdir(folder_path) if f.endswith(f"_{file_suffix}.csv")]
+    # PrevYear_<branch>_MasterData.csv is the previous year, not a branch.
+    all_files = [f for f in os.listdir(folder_path)
+                 if f.endswith(f"_{file_suffix}.csv") and not f.startswith("PrevYear_")]
 
     if not all_files:
         print(f"No {file_suffix} files found.")

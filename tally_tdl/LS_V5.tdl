@@ -1,0 +1,122 @@
+;; jay shriram
+;; LS_V5.tdl - LS Tool TDL. Load THIS file only (it replaces LS_V4.tdl; both
+;; together would define DB_Mini twice).
+;;   DB_Mini, DB_Lite     - the active company (same as LS_V4)
+;;   DB_Mini_Multi,
+;;   Ledger_Multi,
+;;   Groups_Multi         - EVERY company loaded in Tally, with a CompanyName
+;;                          column (used for group concerns: open the branches
+;;                          together and extract them in one go)
+;; Only standard Tally fields are used. Asking Tally for a field it does not
+;; know (e.g. a "group company" flag) can freeze it, so none is used here.
+
+;; ═══ 1. Active company (unchanged from LS_V4) ═══════════════════════════════
+
+[Collection: srcodbcsale]
+	Type		: vouchers ;: vouchertype
+	Belongs To	: Yes
+	Fetch		: MasterID, IsOptional, IsCancelled, IsDeleted, Date, VoucherTypeName, Parent, +
+				  VoucherNumber, PartyLedgerName, Amount, Narration, Reference
+	Filter		: notopt
+	Filter		: onlyaccvchs
+
+[System: Formula]
+	notopt		: NOT $IsOptional AND NOT $IsCancelled
+	onlyaccvchs	: $$IsAccountingVch:$vouchertypename
+
+[Collection:DB_Mini]
+	Source Collection	: srcodbcsale
+	Walk				: AllLedgerEntries
+	Compute : VoucherID         : $().masterid
+	Compute	: VoucherNumber		: $().vouchernumber
+	Compute	: Supplier_VchNo	: $().reference
+	Compute	: Date				: $date
+	Compute	: VoucherTypeName	: $().vouchertypename
+	Compute	: VchTypeParent		: $parent:VoucherType:$().vouchertypename
+	Compute	: Particulars		: if $ledgername = $().partyledgername then $().partyledgername else $ledgername
+	Compute	: Amount			: $amount
+	Compute	: Led_Parent		: $parent:Ledger:$ledgername
+	Compute	: Led_Group	        : if $parent:Group:$parent:Ledger:$ledgername = " Primary " then $parent:Ledger:$ledgername else $parent:Group:$parent:Ledger:$ledgername
+	Compute	: Party_LedName		: $().partyledgername
+	Compute	: Led_GSTIN			: $partygstin:Ledger:$().partyledgername
+	Compute	: Led_PAN			: $incometaxnumber:Ledger:$().partyledgername
+	Compute : Led_BaseGroup     : $_PrimaryGroup:Ledger:$ledgername
+	Is ODBC Table				: Yes
+
+[Collection: DB_Lite]
+	Source Collection	: DB_Mini
+	By					: Particulars		: $Particulars
+	By					: Party_LedName		: $Party_LedName
+	By					: Led_GSTIN			: $Led_GSTIN
+	By					: Led_PAN			: $Led_PAN
+	By					: VchTypeParent		: $VchTypeParent
+	Aggr Compute		: Amount			: Sum : $Amount
+	Compute				: Led_Parent		: $Led_Parent
+	Compute				: Led_Group			: $Led_Group
+	Compute             : Led_BaseGroup : $Led_BaseGroup
+	Is ODBC Table		: Yes
+
+;; ═══ 2. Every loaded company (multi-company) ════════════════════════════════
+;; "Collection : X : LS_Companies" runs X once per loaded company, inside that
+;; company, and joins the results. $$LoopCollObj:$Name = that company's name.
+;; Tested 30-11-2026: lookups read each company's own masters; ~2 s for 5,700 lines.
+
+[Collection: LS_Companies]
+	Type			: Company
+	Fetch			: Name
+	Is ODBC Table	: Yes
+
+;; Voucher lines: same columns and rules as DB_Mini, plus CompanyName
+[Collection: DB_Mini_Each]
+	Source Collection	: srcodbcsale
+	Walk				: AllLedgerEntries
+	Compute	: CompanyName		: $$LoopCollObj:$Name
+	Compute : VoucherID         : $().masterid
+	Compute	: VoucherNumber		: $().vouchernumber
+	Compute	: Supplier_VchNo	: $().reference
+	Compute	: Date				: $date
+	Compute	: VoucherTypeName	: $().vouchertypename
+	Compute	: VchTypeParent		: $parent:VoucherType:$().vouchertypename
+	Compute	: Particulars		: if $ledgername = $().partyledgername then $().partyledgername else $ledgername
+	Compute	: Amount			: $amount
+	Compute	: Led_Parent		: $parent:Ledger:$ledgername
+	Compute	: Led_Group	        : if $parent:Group:$parent:Ledger:$ledgername = " Primary " then $parent:Ledger:$ledgername else $parent:Group:$parent:Ledger:$ledgername
+	Compute	: Party_LedName		: $().partyledgername
+	Compute	: Led_GSTIN			: $partygstin:Ledger:$().partyledgername
+	Compute	: Led_PAN			: $incometaxnumber:Ledger:$().partyledgername
+	Compute : Led_BaseGroup     : $_PrimaryGroup:Ledger:$ledgername
+
+[Collection: DB_Mini_Multi]
+	Collection		: DB_Mini_Each : LS_Companies
+	Is ODBC Table	: Yes
+
+;; Ledger master: same fields the app reads from Tally's Ledger table
+[Collection: Ledger_Each]
+	Type	: Ledger
+	Fetch	: Name, Parent, OpeningBalance, IncomeTaxNumber
+	Compute	: CompanyName	: $$LoopCollObj:$Name
+	Compute	: LedName		: $Name
+	Compute	: LedParent		: $Parent
+	Compute	: PrimaryGroup	: $_PrimaryGroup
+	Compute	: OpeningBal	: $OpeningBalance
+	Compute	: ClosingBal	: $_ClosingBalance
+	Compute	: PrevYearBal	: $_PrevYearBalance
+	Compute	: GSTIN			: $_PartyGSTIN
+	Compute	: PAN			: $IncomeTaxNumber
+
+[Collection: Ledger_Multi]
+	Collection		: Ledger_Each : LS_Companies
+	Is ODBC Table	: Yes
+
+;; Group master: BS/PL nature and gross-profit flag per primary group
+[Collection: Groups_Each]
+	Type	: Group
+	Fetch	: Name
+	Compute	: CompanyName	: $$LoopCollObj:$Name
+	Compute	: PrimaryGroup	: $_PrimaryGroup
+	Compute	: IsRevenue		: $IsRevenue
+	Compute	: AffectsGP		: $AffectsGrossProfit
+
+[Collection: Groups_Multi]
+	Collection		: Groups_Each : LS_Companies
+	Is ODBC Table	: Yes

@@ -83,7 +83,10 @@ def main():
          "--server.address", "127.0.0.1",
          "--server.headless", "true",
          "--browser.gatherUsageStats", "false",
-         "--client.toolbarMode", "minimal"],
+         "--client.toolbarMode", "minimal",
+         # Brand blue instead of Streamlit's default red for radios, checkboxes,
+         # chips and sliders (a .streamlit/config.toml would not reach updates).
+         "--theme.primaryColor", "#2F54EB"],
         cwd=HERE, creationflags=CREATE_NO_WINDOW)
 
     try:

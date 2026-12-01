@@ -1,0 +1,154 @@
+"""Offline test of the multi-company extraction (LS_V5.tdl tables) + consolidation.
+
+Run: python\\python.exe -B tests\\multi_extract_test.py
+A fake Tally ODBC returns made-up data for three loaded companies: two branches
+and a group company that repeats branch A. Everything happens in a temp folder.
+"""
+import os, re, shutil, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TMP = Path(tempfile.mkdtemp(prefix="lstool_multi_"))
+os.environ["LSTOOL_ROOT"] = str(TMP)
+sys.path.insert(0, str(ROOT))
+import pandas as pd  # noqa: E402
+import paths  # noqa: E402
+paths.BASE = TMP / "data"
+from engines import extract_engine as ee, consolidate_engine as ce  # noqa: E402
+
+A, B, G = "Demo Co, Branch A(2025-26)", "Demo Co, Branch B(2025-26)", "Demo Co (2025-26)"
+TXN = ['$VoucherNumber', '$Supplier_VchNo', '$VoucherId', '$Date', '$VoucherTypeName',
+       '$VchTypeParent', '$Particulars', '$Amount', '$Led_Parent', '$Led_Group',
+       '$Led_BaseGroup', '$Party_LedName', '$Led_GSTIN', '$Led_PAN']
+
+
+def txn_rows(prefix):
+    return [
+        ["1", "", "1", "2025-04-10", "Payment", "Payment", f"{prefix} Rent", -5000.0,
+         "Indirect Expenses", "Indirect Expenses", "Indirect Expenses", f"{prefix} Bank", "", ""],
+        ["1", "", "1", "2025-04-10", "Payment", "Payment", f"{prefix} Bank", 5000.0,
+         "Bank Accounts", "Bank Accounts", "Bank Accounts", f"{prefix} Bank", "", ""],
+        ["2", "INV9", "2", "2025-05-01", "Purchase", "Purchase", f"{prefix} Supplier", 11800.0,
+         "Sundry Creditors", "Sundry Creditors", "Sundry Creditors", f"{prefix} Supplier",
+         "33ABCDE1234F1Z5", ""],
+        ["2", "INV9", "2", "2025-05-01", "Purchase", "Purchase", f"{prefix} Purchases", -11800.0,
+         "Purchase Accounts", "Purchase Accounts", "Purchase Accounts", f"{prefix} Supplier",
+         "33ABCDE1234F1Z5", ""],
+    ]
+
+
+def led_rows(prefix):
+    return [[f"{prefix} Rent", "Indirect Expenses", "Indirect Expenses", 0.0, -5000.0, 0.0, "", ""],
+            [f"{prefix} Bank", "Bank Accounts", "Bank Accounts", 20000.0, 25000.0, 20000.0, "", ""],
+            [f"{prefix} Supplier", "Sundry Creditors", "Sundry Creditors", 0.0, 11800.0, 0.0,
+             "33ABCDE1234F1Z5", ""],
+            [f"{prefix} Purchases", "Purchase Accounts", "Purchase Accounts", 0.0, -11800.0, 0.0, "", ""]]
+
+
+GRP = [["Indirect Expenses", 1, 0], ["Bank Accounts", 0, 0], ["Sundry Creditors", 0, 0],
+       ["Purchase Accounts", 1, 1]]
+DATA = {A: "A", B: "B", G: "A"}     # the group company repeats branch A
+ACTIVE = A                          # what DB_Mini / Ledger / Groups return
+
+
+class FakeCnxn:
+    def close(self):
+        pass
+
+
+def fake_read_sql(sql, cnxn):
+    s = " ".join(sql.split())
+    if "FROM DB_Mini_Multi" in s:
+        full = pd.DataFrame([[c] + r for c, p in DATA.items() for r in txn_rows(p)],
+                            columns=["$CompanyName"] + TXN)
+        want = [c.strip() for c in s[len("SELECT "):s.index(" FROM")].split(",")]
+        return full[want]
+    if "FROM Ledger_Multi" in s:
+        return pd.DataFrame([[c] + r for c, p in DATA.items() for r in led_rows(p)],
+                            columns=list("abcdefghi"))
+    if "FROM Groups_Multi" in s:
+        return pd.DataFrame([[c] + r for c in DATA for r in GRP], columns=list("abcd"))
+    if re.search(r"FROM DB_Mini\b", s):
+        return pd.DataFrame(txn_rows(DATA[ACTIVE]), columns=TXN)
+    if "FROM Ledger" in s:
+        return pd.DataFrame(led_rows(DATA[ACTIVE]), columns=list("abcdefgh"))
+    if "FROM Groups" in s:
+        return pd.DataFrame(GRP, columns=list("abc"))
+    raise AssertionError("unexpected SQL: " + s)
+
+
+ee.pyodbc.connect = lambda *a, **k: FakeCnxn()
+ee.pd.read_sql = fake_read_sql
+ok = True
+
+
+def check(cond, msg):
+    global ok
+    ok &= bool(cond)
+    print(("PASS " if cond else "FAIL ") + msg)
+
+
+CO, FY = "Test Group", "2025-26"
+xd = paths.extracted_dir(CO, FY)
+xd.mkdir(parents=True, exist_ok=True)
+# Left-overs: an old one-at-a-time branch, and a previous-year master that must stay.
+(xd / "Old_Branch_Transactions.csv").write_text("x\n")
+(xd / "Old_Branch_MasterData.csv").write_text("x\n")
+pd.DataFrame(led_rows("A"), columns=['$Name', '$_PrimaryGroup', '$Parent', '$OpeningBalance',
+             '$ClosingBalance', '$_PrevYearBalance', '$_PartyGSTIN1', '$PAN']).to_csv(
+    xd / f"PrevYear_{ee.branch_file_stem(A)}_MasterData.csv", index=False)
+
+# 1. Group company ticked by mistake -> warning
+r = ee.main_multi(CO, FY, [A, B, G], replace_existing=False)
+check(len(r["branches"]) == 3 and any("same vouchers" in w for w in r["warnings"]),
+      "group company ticked -> duplicate warning")
+
+# 2. Proper run: two branches, old branch files replaced, previous year kept
+r = ee.main_multi(CO, FY, [A, B])
+check(not r["warnings"] and [b[2] for b in r["branches"]] == [4, 4], "two branches, 4 lines each")
+names = sorted(p.name for p in xd.iterdir())
+check("Old_Branch_Transactions.csv" not in names and "Old_Branch_MasterData.csv" not in names
+      and f"PrevYear_{ee.branch_file_stem(A)}_MasterData.csv" in names,
+      "old branch files removed, previous-year file kept")
+
+# 3. Same output as today's one-branch run of the same company
+stem = ee.branch_file_stem(A)
+multi_t = pd.read_csv(xd / f"{stem}_Transactions.csv")
+multi_m = pd.read_csv(xd / f"{stem}_MasterData.csv")
+ee.main(CO, FY, "SingleRun", concern_type="Group Concern")
+one_t = pd.read_csv(xd / "SingleRun_Transactions.csv")
+one_m = pd.read_csv(xd / "SingleRun_MasterData.csv")
+check(multi_t.equals(one_t), "transactions identical to a one-branch run")
+check(multi_m.equals(one_m), "ledger master identical to a one-branch run")
+for f in ("SingleRun_Transactions.csv", "SingleRun_MasterData.csv"):
+    (xd / f).unlink()
+
+# 4. Consolidation keeps the full branch names and ignores the previous year
+ce.main(CO, FY)
+cd = paths.consolidated_dir(CO, FY)
+ct = pd.concat(pd.read_csv(p) for p in cd.glob("Transactions_*.csv"))
+cm = pd.read_csv(cd / "Conso_MasterData.csv")
+want = {A, B}
+check(set(ct["Branch"]) == want, f"consolidated branches = {sorted(set(ct['Branch']))}")
+check(set(cm["Branch"]) == want and len(cm) == 8, "consolidated master: 2 branches, no previous year")
+check(ce.get_branch_name("HO_Mumbai_MasterData.csv") == "HO Mumbai", "multi-word branch name kept")
+
+# 5. MSME next-year verification, all branches at once
+import msme_engine  # noqa: E402
+md = paths.msme_dir(CO, FY)
+md.mkdir(parents=True, exist_ok=True)
+(md / "msme_verify_Old.csv").write_text("x\n")
+r = ee.extract_msme_verify_multi(CO, FY, [A, B])
+check([n for _, n in r["branches"]] == [1, 1] and not r["warnings"],
+      "MSME verify: 1 creditor line per branch")
+check(sorted(p.name for p in md.glob("msme_verify*.csv"))
+      == sorted(f"msme_verify_{ee.branch_file_stem(c)}.csv" for c in (A, B)),
+      "MSME verify: one file per branch, old file removed")
+vt = msme_engine.load_verify_txn(CO, FY)
+check(set(vt["Branch"]) == {A, B} and len(vt) == 2, "MSME verify files read back with branch names")
+r = ee.extract_msme_verify_multi(CO, FY, [A, G])
+check(any("same vouchers" in w for w in r["warnings"]), "MSME verify: group company warning")
+
+shutil.rmtree(TMP, ignore_errors=True)
+print("ALL PASSED" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)

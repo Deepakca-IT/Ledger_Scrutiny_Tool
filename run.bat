@@ -9,5 +9,6 @@ if exist update_ready.txt (
 )
 rem toolbarMode=minimal hides the developer toolbar and disables the R / C
 rem keyboard shortcuts (Rerun / Clear-cache) so Ctrl+C copies normally.
-python\python.exe -m streamlit run streamlit_app.py --client.toolbarMode=minimal
+rem theme.primaryColor = brand blue instead of Streamlit's default red.
+python\python.exe -m streamlit run streamlit_app.py --client.toolbarMode=minimal --theme.primaryColor=#2F54EB
 pause

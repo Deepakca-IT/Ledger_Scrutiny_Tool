@@ -576,6 +576,25 @@ def main(company_name: str, fy: str, branch_name: str, concern_type: str = "Sing
     groups_df = groups_df.drop_duplicates(subset=['$_PrimaryGroup'])
     cnxn.close()
 
+    df_transactions, ledger_full_df = _finish_extract(df_transactions, ledger_full_df, groups_df)
+
+    df_transactions.to_csv(transactions_file, index=False)
+    ledger_full_df.to_csv(master_data_file, index=False)
+
+    if concern_type == "Single Company":
+        _save_single_company_extras(df_transactions, ledger_full_df, txn_out_dir)
+
+    total_time = time.time() - extract_start_time
+    print("✅ Extraction completed!")
+    print(f"  - {transactions_file}")
+    print(f"  - {master_data_file}")
+    return round(total_time, 1)
+
+
+def _finish_extract(df_transactions, ledger_full_df, groups_df):
+    """Shared post-processing of one company's raw pull: PAN from GSTIN, BS/PL
+    nature + gross-profit flag on the master, party derivation on the voucher
+    lines. Used by main() (active company) and main_multi() (each company)."""
     # Auto fill PAN from GSTIN in master data
     ledger_full_df['$PAN'] = ledger_full_df.apply(
         lambda row: str(row['$_PartyGSTIN1'])[2:12]
@@ -621,44 +640,235 @@ def main(company_name: str, fy: str, branch_name: str, concern_type: str = "Sing
     flag_counts = df_transactions['$Party_Flag'].value_counts().to_dict()
     print(f"✅ Flag summary: {flag_counts}")
 
-    df_transactions.to_csv(transactions_file, index=False)
-    ledger_full_df.to_csv(master_data_file, index=False)
+    return df_transactions, ledger_full_df
 
-    if concern_type == "Single Company":
+
+def _save_single_company_extras(df_transactions, ledger_full_df, txn_out_dir):
+    """Single Company only: filter options, export log, Conso master and RP
+    ledger list straight into consolidated/ (no consolidation step needed)."""
+    try:
+        import json
+        from datetime import datetime
+        filt = df_transactions.copy()
+        filter_options = {
+            "tds_ledgers": sorted(filt[filt['$Led_BaseGroup'] == 'Duties & Taxes']['$Particulars'].dropna().unique().tolist()),
+            "party_names": sorted(filt['$Party_LedName'].dropna().unique().tolist()),
+            "expenses"   : sorted(filt[filt['$Led_BaseGroup'].isin(['Direct Expenses','Indirect Expenses'])]['$Particulars'].dropna().unique().tolist()),
+            "gst_ledgers": sorted(filt[filt['$Led_BaseGroup'] == 'Duties & Taxes']['$Particulars'].dropna().unique().tolist())
+        }
+        with open(os.path.join(txn_out_dir, "Filter_Options.json"), 'w') as f:
+            json.dump(filter_options, f)
+        with open(os.path.join(txn_out_dir, "Export_Log.txt"), 'w') as f:
+            f.write(f"Export Date: {datetime.now()}\nFile Name, Number of Rows\nTransactions_1.csv, {len(df_transactions)}\n")
+        ledger_full_df.to_csv(os.path.join(txn_out_dir, "Conso_MasterData.csv"), index=False)
+        INCLUDE_GROUPS = {
+            'Sundry Debtors', 'Sundry Creditors',
+            'Loans (Liability)', 'Loans & Advances (Asset)',
+            'Capital Account', 'Investments',
+            'Secured Loans', 'Unsecured Loans',
+            'Bank Accounts', 'Bank OD Accounts'
+        }
+        rp_ledgers = sorted(
+            ledger_full_df[ledger_full_df['$_PrimaryGroup'].isin(INCLUDE_GROUPS)]['$Name']
+            .dropna().unique().tolist()
+        )
+        with open(os.path.join(txn_out_dir, "RP_Ledgers.json"), 'w') as f:
+            json.dump(rp_ledgers, f)
+        print("✅ Filter options, log and master saved to consolidated.")
+    except Exception as e:
+        print(f"⚠️ Post-extract save failed: {e}")
+
+
+# ── Multi-company extraction (group concern, LS_V5.tdl) ───────────────────────
+_BAD_FILE_CHARS_RE = re.compile(r'[\/:*?"<>|]')
+
+
+def branch_file_stem(company):
+    """File-name stem for a branch named after its Tally company:
+    'ABC, Mumbai(2025-26)' -> 'ABC,_Mumbai(2025-26)'. Characters Windows does
+    not allow in file names become '-'; spaces become '_' (as in main())."""
+    return _BAD_FILE_CHARS_RE.sub('-', str(company).strip()).replace(' ', '_')
+
+
+def list_existing_branches(company_name: str, fy: str):
+    """Branch file stems already extracted for this year (current year only)."""
+    d = paths.extracted_dir(company_name, fy)
+    if not d.exists():
+        return []
+    return sorted(f.name[:-len("_Transactions.csv")] for f in d.glob("*_Transactions.csv"))
+
+
+def main_multi(company_name: str, fy: str, companies, replace_existing: bool = True):
+    """STEP 1 for a GROUP CONCERN in one go: every branch is a separate Tally
+    company, all open together. Needs LS_V5.tdl (DB_Mini_Multi, Ledger_Multi,
+    Groups_Multi). One query each; rows are split by CompanyName and each chosen
+    company is saved exactly like a one-branch run of main(), with the company
+    name as the branch name. replace_existing removes this year's other branch
+    files (not previous-year ones) so a left-over branch is never consolidated
+    twice.
+
+    Returns {"seconds", "branches": [(company, stem, txn_rows, ledgers)],
+             "warnings": [...]}.
+    """
+    if not company_name:
+        raise ValueError("Company name is required")
+    companies = [str(c).strip() for c in (companies or []) if str(c).strip()]
+    if not companies:
+        raise ValueError("Tick at least one company to extract")
+    stems = [branch_file_stem(c) for c in companies]
+    if len(set(s.lower() for s in stems)) != len(stems):
+        raise ValueError("Two ticked companies give the same branch file name")
+
+    t0 = time.time()
+    try:
+        cnxn = pyodbc.connect("DSN=TallyODBC64_9400;UID=;PWD=;", timeout=10)
+    except Exception:
+        raise RuntimeError("Connection failed — Please change Tally ODBC port to 9400")
+
+    def _pull(sql, cols):
         try:
-            import json
-            from datetime import datetime
-            filt = df_transactions.copy()
-            filter_options = {
-                "tds_ledgers": sorted(filt[filt['$Led_BaseGroup'] == 'Duties & Taxes']['$Particulars'].dropna().unique().tolist()),
-                "party_names": sorted(filt['$Party_LedName'].dropna().unique().tolist()),
-                "expenses"   : sorted(filt[filt['$Led_BaseGroup'].isin(['Direct Expenses','Indirect Expenses'])]['$Particulars'].dropna().unique().tolist()),
-                "gst_ledgers": sorted(filt[filt['$Led_BaseGroup'] == 'Duties & Taxes']['$Particulars'].dropna().unique().tolist())
-            }
-            with open(os.path.join(txn_out_dir, "Filter_Options.json"), 'w') as f:
-                json.dump(filter_options, f)
-            with open(os.path.join(txn_out_dir, "Export_Log.txt"), 'w') as f:
-                f.write(f"Export Date: {datetime.now()}\nFile Name, Number of Rows\nTransactions_1.csv, {len(df_transactions)}\n")
-            ledger_full_df.to_csv(os.path.join(txn_out_dir, "Conso_MasterData.csv"), index=False)
-            INCLUDE_GROUPS = {
-                'Sundry Debtors', 'Sundry Creditors',
-                'Loans (Liability)', 'Loans & Advances (Asset)',
-                'Capital Account', 'Investments',
-                'Secured Loans', 'Unsecured Loans',
-                'Bank Accounts', 'Bank OD Accounts'
-            }
-            rp_ledgers = sorted(
-                ledger_full_df[ledger_full_df['$_PrimaryGroup'].isin(INCLUDE_GROUPS)]['$Name']
-                .dropna().unique().tolist()
-            )
-            with open(os.path.join(txn_out_dir, "RP_Ledgers.json"), 'w') as f:
-                json.dump(rp_ledgers, f)
-            print("✅ Filter options, log and master saved to consolidated.")
+            df = pd.read_sql(sql, cnxn)
         except Exception as e:
-            print(f"⚠️ Post-extract save failed: {e}")
+            raise RuntimeError(
+                "Could not read the multi-company tables. Load LS_V5.tdl in Tally "
+                f"(in place of LS_V4.tdl) and restart Tally. Details: {e}")
+        df = clean_df(df)
+        df.columns = cols
+        df['_Co'] = df['_Co'].astype(str).str.strip()
+        return df
 
-    total_time = time.time() - extract_start_time
-    print("✅ Extraction completed!")
-    print(f"  - {transactions_file}")
-    print(f"  - {master_data_file}")
-    return round(total_time, 1)
+    try:
+        print("Fetching transactions of all loaded companies...")
+        txn_cols = ['$VoucherNumber', '$Supplier_VchNo', '$VoucherId', '$Date',
+                    '$VoucherTypeName', '$VchTypeParent', '$Particulars', '$Amount',
+                    '$Led_Parent', '$Led_Group', '$Led_BaseGroup',
+                    '$Party_LedName', '$Led_GSTIN', '$Led_PAN']
+        all_txn = _pull("SELECT $CompanyName, " + ", ".join(txn_cols) + " FROM DB_Mini_Multi",
+                        ['_Co'] + txn_cols)
+        print("Fetching ledger masters...")
+        led_cols = ['$Name', '$_PrimaryGroup', '$Parent', '$OpeningBalance',
+                    '$ClosingBalance', '$_PrevYearBalance', '$_PartyGSTIN1', '$PAN']
+        all_led = _pull("SELECT $CompanyName, $LedName, $PrimaryGroup, $LedParent, $OpeningBal, "
+                        "$ClosingBal, $PrevYearBal, $GSTIN, $PAN FROM Ledger_Multi",
+                        ['_Co'] + led_cols)
+        print("Fetching group masters...")
+        all_grp = _pull("SELECT $CompanyName, $PrimaryGroup, $IsRevenue, $AffectsGP FROM Groups_Multi",
+                        ['_Co', '$_PrimaryGroup', '$IsRevenue', '$AffectsGrossProfit'])
+    finally:
+        cnxn.close()
+    print(f"--- {time.time() - t0:.2f}s for the multi-company pull ---")
+
+    out_dir = paths.extracted_dir(company_name, fy)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    warnings_, done, vch_sets = [], [], {}
+    for co, stem in zip(companies, stems):
+        txn = all_txn[all_txn['_Co'] == co].drop(columns='_Co').reset_index(drop=True)
+        led = all_led[all_led['_Co'] == co].drop(columns='_Co').reset_index(drop=True)
+        grp = all_grp[all_grp['_Co'] == co].drop(columns='_Co').reset_index(drop=True)
+        if txn.empty and led.empty:
+            warnings_.append(f"'{co}' returned no data — is it still open in Tally?")
+            continue
+        txn = normalize_txn_columns(txn)
+        led.insert(7, '$Nature_Led', '')
+        for c in ('$IsRevenue', '$AffectsGrossProfit'):
+            grp[c] = pd.to_numeric(grp[c], errors='coerce').fillna(0)
+        grp = grp.drop_duplicates(subset=['$_PrimaryGroup'])
+        print(f"Processing {co}: {len(txn)} lines, {len(led)} ledgers")
+        txn, led = _finish_extract(txn, led, grp)
+        txn.to_csv(out_dir / f"{stem}_Transactions.csv", index=False)
+        led.to_csv(out_dir / f"{stem}_MasterData.csv", index=False)
+        done.append((co, stem, len(txn), len(led)))
+        # Voucher IDs restart in every company, so compare whole lines.
+        vch_sets[co] = set(zip(txn['$VoucherId'].astype(str), txn['$Date'].astype(str),
+                               txn['$Particulars'].astype(str), txn['$Amount'].astype(str)))
+
+    # A group company only re-shows its members' vouchers: flag any overlap.
+    names = list(vch_sets)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if vch_sets[a] and vch_sets[a] == vch_sets[b]:
+                warnings_.append(f"'{a}' and '{b}' have exactly the same vouchers — one of them "
+                                 "is probably a group company. Untick it and extract again.")
+
+    if replace_existing and done:
+        keep = {s.lower() for _, s, _, _ in done}
+        for f in list(out_dir.glob("*_Transactions.csv")) + list(out_dir.glob("*_MasterData.csv")):
+            if f.name.startswith("PrevYear_"):
+                continue
+            stem = f.name.rsplit("_Transactions.csv", 1)[0] if f.name.endswith("_Transactions.csv") \
+                else f.name.rsplit("_MasterData.csv", 1)[0]
+            if stem.lower() not in keep:
+                f.unlink()
+                print(f"Removed old branch file {f.name}")
+
+    print("✅ Multi-company extraction completed!")
+    return {"seconds": round(time.time() - t0, 1), "branches": done, "warnings": warnings_}
+
+
+def extract_msme_verify_multi(company_name: str, fy: str, companies, replace_existing: bool = True):
+    """43B(h) next-year verification for a GROUP CONCERN in one go: every
+    branch's NEXT-YEAR company open together in Tally (period set from 01-Apr).
+    Needs LS_V5.tdl. Saves Sundry Creditors lines per ticked company to
+    msme/msme_verify_<branch_file_stem(company)>.csv with a Branch column, exactly
+    like extract_msme_verify() run once per branch. Payments are pooled by party
+    when verifying, so the branch name is for display only. replace_existing
+    removes this year's other msme_verify files so an old run is not counted twice.
+
+    Returns {"branches": [(company, rows)], "warnings": [...]}."""
+    if not company_name:
+        raise ValueError("Company name is required")
+    companies = [str(c).strip() for c in (companies or []) if str(c).strip()]
+    if not companies:
+        raise ValueError("Tick at least one company to extract")
+    stems = [branch_file_stem(c) for c in companies]
+    if len(set(s.lower() for s in stems)) != len(stems):
+        raise ValueError("Two ticked companies give the same branch file name")
+
+    try:
+        cnxn = pyodbc.connect("DSN=TallyODBC64_9400;UID=;PWD=;", timeout=10)
+    except Exception:
+        raise RuntimeError("Connection failed — Please change Tally ODBC port to 9400")
+    cols = ['$VoucherNumber', '$VoucherId', '$Date', '$VoucherTypeName', '$VchTypeParent',
+            '$Particulars', '$Amount', '$Led_Parent', '$Led_Group', '$Led_BaseGroup',
+            '$Party_LedName']
+    try:
+        df = pd.read_sql("SELECT $CompanyName, " + ", ".join(cols) + " FROM DB_Mini_Multi", cnxn)
+    except Exception as e:
+        raise RuntimeError(
+            "Could not read the multi-company tables. Load LS_V5.tdl in Tally "
+            f"(in place of LS_V4.tdl) and restart Tally. Details: {e}")
+    finally:
+        cnxn.close()
+    df = clean_df(df)
+    df.columns = ['_Co'] + cols
+    df['_Co'] = df['_Co'].astype(str).str.strip()
+
+    out_dir = paths.msme_dir(company_name, fy)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    done, warnings_, sets = [], [], {}
+    for co, stem in zip(companies, stems):
+        t = df[df['_Co'] == co].drop(columns='_Co')
+        if t.empty:
+            warnings_.append(f"'{co}' returned no vouchers — is it open in Tally, with the "
+                             "next-year period set?")
+        sets[co] = set(zip(t['$VoucherId'].astype(str), t['$Date'].astype(str),
+                           t['$Particulars'].astype(str), t['$Amount'].astype(str)))
+        t = t[t['$Led_BaseGroup'].astype(str).str.strip().str.lower() == 'sundry creditors']
+        t.insert(0, "Branch", co)
+        t.to_csv(out_dir / f"msme_verify_{stem}.csv", index=False)
+        done.append((co, len(t)))
+
+    names = list(sets)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if sets[a] and sets[a] == sets[b]:
+                warnings_.append(f"'{a}' and '{b}' have exactly the same vouchers — one of them "
+                                 "is probably a group company. Untick it and extract again.")
+
+    if replace_existing:
+        keep = {f"msme_verify_{s}".lower() for s in stems}
+        for f in out_dir.glob("msme_verify*.csv"):
+            if f.stem.lower() not in keep:
+                f.unlink()
+                print(f"Removed old verification file {f.name}")
+    return {"branches": done, "warnings": warnings_}

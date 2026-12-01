@@ -1,4 +1,4 @@
-; LS Tool - Inno Setup installer. All app code ships as plain source.
+; Audit Lite (formerly LS Tool) - Inno Setup installer. All app code ships as plain source.
 ; Wildcards below mean a new module can never be left out of the build.
 ; Build: place embedded Python in the python folder, then run ISCC.exe installer.iss
 ; The version comes from version.txt, the same file the updater reads.
@@ -6,16 +6,22 @@
 ; ISCC /DTestBuild makes a separately named build whose data reset only touches the
 ; install folder, so the installer can be tested on a working PC.
 #ifdef TestBuild
-  #define AppTitle "LS Tool TEST"
+  #define AppTitle "Audit Lite TEST"
+  #define AppKey "LS Tool TEST"
+  #define OldTitle "LS Tool TEST"
   #define DocsRoot "{app}\TestDocuments"
   #define OutName "LS_Tool_Setup_TEST"
 #else
-  #define AppTitle "LS Tool"
+  #define AppTitle "Audit Lite"
+  ; AppId keeps the old name, so a new installer UPGRADES the existing install.
+  #define AppKey "LS Tool"
+  #define OldTitle "LS Tool"
   #define DocsRoot "{userdocs}"
   #define OutName "LS_Tool_Setup"
 #endif
 
 [Setup]
+AppId={#AppKey}
 AppName={#AppTitle}
 AppVersion={#AppVer}
 VersionInfoVersion={#AppVer}
@@ -51,6 +57,9 @@ Type: filesandordirs; Name: "{app}\update_staging"
 Type: files; Name: "{app}\update_ready.txt"
 ; Replace the embedded Python completely so no old packages remain.
 Type: filesandordirs; Name: "{app}\python"
+; Shortcuts from before the rename to Audit Lite.
+Type: files; Name: "{autodesktop}\{#OldTitle}.lnk"
+Type: filesandordirs; Name: "{userprograms}\{#OldTitle}"
 
 [UninstallDelete]
 ; Files the app creates beside itself. User data lives elsewhere and is kept.
@@ -86,12 +95,12 @@ Source: "python\*"; DestDir: "{app}\python"; Excludes: "__pycache__,tests,\inclu
 [Icons]
 ; Shortcuts run the hidden VBS launcher (via wscript) so only the app window
 ; shows. Closing the app window shuts the server down (app_launch.py watchdog).
-Name: "{group}\LS Tool"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LS_Tool.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\app.ico"
-Name: "{group}\Uninstall LS Tool"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\LS Tool"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LS_Tool.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
+Name: "{group}\{#AppTitle}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LS_Tool.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\app.ico"
+Name: "{group}\Uninstall {#AppTitle}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#AppTitle}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\LS_Tool.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\LS_Tool.vbs"""; WorkingDir: "{app}"; Description: "Launch LS Tool"; Flags: nowait postinstall skipifsilent
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\LS_Tool.vbs"""; WorkingDir: "{app}"; Description: "Launch {#AppTitle}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var
@@ -134,7 +143,7 @@ begin
   if RenameFile(Old, Dest) then
     KeptData := Dest
   else
-    Result := 'Could not rename the old data folder ' + Old + '. Close LS Tool and any ' +
+    Result := 'Could not rename the old data folder ' + Old + '. Close {#AppTitle} and any ' +
               'window or file open from that folder, then run this installer again.';
 end;
 
@@ -142,5 +151,5 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if (CurStep = ssPostInstall) and (KeptData <> '') and not WizardSilent() then
     MsgBox('Your previous LS Tool data was kept, renamed to:' + #13#10 + KeptData + #13#10#13#10 +
-           'LS Tool now starts with an empty data folder.', mbInformation, MB_OK);
+           '{#AppTitle} now starts with an empty data folder.', mbInformation, MB_OK);
 end;

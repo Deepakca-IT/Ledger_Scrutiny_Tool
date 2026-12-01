@@ -76,7 +76,7 @@ at.run()
 assert CO in at.selectbox(key="selected_company").options
 assert all(o in ("", CO) for o in at.selectbox(key="selected_company").options)
 at.selectbox(key="selected_company").select(CO).run()
-pages = ["extract", "analysis", "tdsrules", "scrutiny", "viewer", "related", "contra", "msme", "clause44"]
+pages = ["overview", "extract", "analysis", "tdsrules", "scrutiny", "viewer", "related", "contra", "msme", "clause44"]
 for p in pages:
     at.session_state["nav_page"] = p
     at.run()
@@ -85,4 +85,59 @@ for p in pages:
     print(f"page {p}: {'OK' if not ex else ex}")
 print("company shown:", at.selectbox(key="selected_company").value)
 assert at.selectbox(key="selected_company").value == CO
+
+# Overview: scrutiny counted from the report, next step suggested.
+import overview_engine
+ov = overview_engine.status(CO, FY, False)
+sc = next(s for s in ov["steps"] if s["key"] == "scrutiny")
+ov_ok = (sc["done"] and any(n == "Same_Opening_Closing" and k > 0 for n, k in sc["counts"])
+         and ov["next"] is not None and ov["next"]["key"] in ("analysis", "tdsrules"))
+fails += not ov_ok
+print(f"overview status: {'OK' if ov_ok else ov}")
+
+# The overview page must refresh after a step runs (it is cached).
+import time, company_info
+at.session_state["nav_page"] = "overview"
+at.run()
+txt = lambda: " ".join(m.value for m in at.markdown) + " ".join(i.value for i in at.info)
+before = "3 report(s)" not in txt()
+time.sleep(1.1)
+company_info.save_analysis_info(CO, FY, ["A", "B", "C"])
+at.run()
+ov_fresh = before and "3 report(s)" in txt()
+fails += not ov_fresh
+print(f"overview refreshes after a step: {'OK' if ov_fresh else 'STALE'}")
+
+# Entity type: blank by default (no false "Partnership Firm"), shown once chosen.
+top = lambda: " ".join(m.value for m in at.markdown)
+assert fs_engine.get_entity_type(CO) == "" and "Partnership Firm" not in top()
+fs_engine.set_entity_type(CO, "Private Limited Company")
+at.run()
+et_ok = "Private Limited Company" in top() and not at.exception
+fails += not et_ok
+print(f"entity type label: {'OK' if et_ok else 'missing'}")
+
+# Group concern: "All branches at once" lists the open companies; untick the group one.
+from engines import extract_engine
+calls = []
+extract_engine.main_multi = lambda co, fy, picks, replace_existing=True: (
+    calls.append(picks) or {"seconds": 1.0, "warnings": [],
+                            "branches": [(p, p, 10, 5) for p in picks]})
+fs_engine.set_is_group(CO, True)
+at.session_state["tally_connected"] = True
+at.session_state["tally_info"] = {"companies": ["Grp (25-26)", "Grp, East", "Grp, West"]}
+at.session_state["nav_page"] = "extract"
+at.run()
+at.multiselect(key="multi_companies").set_value(["Grp, East", "Grp, West"]).run()
+at.button(key="btn_extract_multi").click().run()
+ex = [e.message for e in at.exception]
+fails += bool(ex)
+ok_multi = calls == [["Grp, East", "Grp, West"]] and not ex
+fails += not ok_multi
+print(f"group concern multi-extract: {'OK' if ok_multi else (calls, ex)}")
+at.session_state["nav_page"] = "msme"
+at.run()
+ex = [e.message for e in at.exception]
+fails += bool(ex)
+print(f"group concern msme page: {'OK' if not ex else ex}")
 sys.exit(1 if fails else 0)

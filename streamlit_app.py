@@ -110,6 +110,17 @@ elif st.session_state.get("update_installer"):
                f"Download LS_Tool_Setup.exe from {updater.RELEASES_PAGE} and run it.")
 
 
+def inr_plain(num):
+    """Indian grouping without the ₹ sign, for table cells: 10,15,144.00.
+    Blank / non-numeric values stay blank."""
+    try:
+        if num is None or (isinstance(num, float) and num != num) or str(num).strip() == "":
+            return ""
+        return indian_format(num).replace("₹ ", "")
+    except (TypeError, ValueError):
+        return str(num)
+
+
 def indian_format(num):
     """Format number in Indian currency format."""
     num = float(num)
@@ -135,7 +146,7 @@ def indian_format(num):
     return f"₹ {'-' if is_negative else ''}{result}.{decimal}"
 
 
-def summary_card(col, label, value, color="#1f4e79"):
+def summary_card(col, label, value, color="#2F54EB"):
     """Module-level metric card (also shadowed by a local copy inside tab4)."""
     col.markdown(f"""
     <div style="background:white; padding:10px 14px; border-radius:10px;
@@ -213,11 +224,11 @@ def show_company_info(company_name, fy):
 
     # Build branch rows using st elements — no raw HTML
     st.markdown(f"""
-    <div style="background:#f0f4f8; border-radius:8px;
+    <div style="background:#F3F6FF; border-radius:8px;
                 padding:10px 14px; margin-bottom:10px;
-                border-left:4px solid #1f4e79;">
+                border-left:4px solid #2F54EB;">
         <div style="font-size:12px; font-weight:700;
-                    color:#1f4e79; margin-bottom:6px;">
+                    color:#2F54EB; margin-bottom:6px;">
             🏢 {company_name}
         </div>
         {"".join([
@@ -250,16 +261,16 @@ st.markdown("""
     /* Global */
     html, body, [class*="css"] {
         font-family: 'Segoe UI', sans-serif;
-        background-color: #f0f4f8;
+        background-color: #F3F6FF;
     }
 
     /* Header */
     .header-box {
-        background: linear-gradient(135deg, #1f4e79, #2e75b6);
+        background: linear-gradient(135deg, #2F54EB, #597EF7);
         padding: 32px 36px;
         border-radius: 16px;
         margin-bottom: 24px;
-        box-shadow: 0 4px 20px rgba(31,78,121,0.3);
+        box-shadow: 0 4px 20px rgba(47,84,235,0.3);
     }
     .header-logo {
         font-size: 36px;
@@ -268,7 +279,7 @@ st.markdown("""
         letter-spacing: 2px;
     }
     .header-logo span {
-        color: #90caf9;
+        color: #ADC6FF;
     }
     .header-title {
         font-size: 22px;
@@ -293,7 +304,7 @@ st.markdown("""
     .card-title {
         font-size: 14px;
         font-weight: 700;
-        color: #1f4e79;
+        color: #2F54EB;
         margin-bottom: 4px;
     }
     .card-desc {
@@ -341,28 +352,28 @@ st.markdown("""
         margin-bottom: 8px;
     }
     .stTabs [data-baseweb="tab"] {
-        background: #f0f4f8;
+        background: #F3F6FF;
         border-radius: 7px;
         padding: 4px 12px;
         font-weight: 600;
         font-size: 12.5px;
-        color: #1f4e79;
+        color: #2F54EB;
         border: none;
         min-height: 0;
     }
     .stTabs [aria-selected="true"] {
-        background: #1f4e79 !important;
+        background: #2F54EB !important;
         color: white !important;
         border-radius: 8px;
     }
 
     /* ── Design tokens ─────────────────────────────────────────────── */
     :root{
-        --ink:#1c2027; --ink-2:#2a3038; --ink-line:rgba(255,255,255,.07);
+        --ink:#0F1629; --ink-2:#1B2440; --ink-line:rgba(255,255,255,.08);
         --txt:#eef1f4; --txt-dim:#9aa3ad;
-        --brand:#1f4e79; --brand-700:#163a5f;
-        --accent:#D97757;             /* Claude clay accent */
-        --nav-sel:rgba(217,119,87,.20); /* active nav fill */
+        --brand:#2F54EB; --brand-700:#1D39C4;
+        --accent:#FF7A45;             /* energetic coral-orange accent */
+        --nav-sel:rgba(255,122,69,.18); /* active nav fill */
         --paper:#f6f8fb; --card:#ffffff; --hair:#e7ecf2; --ink-soft:#1f2a37;
         --mono:"Cascadia Code","Consolas",ui-monospace,monospace;
     }
@@ -402,23 +413,23 @@ st.markdown("""
     section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"]{ padding-top:.6rem; }
     section[data-testid="stSidebar"] *{ color:var(--txt); }
     /* nav + utility rows: small, flat, left-aligned, single-line */
-    section[data-testid="stSidebar"] .stButton > button{
+    section[data-testid="stSidebar"] .stButton button{
         background:transparent; color:var(--txt-dim); border:none;
         border-radius:8px; padding:5px 9px; min-height:30px;
         font-size:12px; font-weight:500; line-height:1.1;
         justify-content:flex-start; text-align:left; width:100%; box-shadow:none;
         white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     }
-    section[data-testid="stSidebar"] .stButton > button > div,
-    section[data-testid="stSidebar"] .stButton > button [data-testid="stMarkdownContainer"]{
+    section[data-testid="stSidebar"] .stButton button > div,
+    section[data-testid="stSidebar"] .stButton button [data-testid="stMarkdownContainer"]{
         display:flex !important; justify-content:flex-start !important; width:100% !important;
     }
-    section[data-testid="stSidebar"] .stButton > button p,
-    section[data-testid="stSidebar"] .stButton > button div{
+    section[data-testid="stSidebar"] .stButton button p,
+    section[data-testid="stSidebar"] .stButton button div{
         white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
         width:100%; text-align:left !important; font-size:12px;
     }
-    section[data-testid="stSidebar"] .stButton > button:hover{
+    section[data-testid="stSidebar"] .stButton button:hover{
         background:rgba(255,255,255,.055); color:var(--txt);
     }
     /* active nav = clearly visible amber-tinted fill + amber spine */
@@ -456,8 +467,8 @@ st.markdown("""
     section[data-testid="stSidebar"] [data-testid="stExpanderDetails"]{ padding:0 0 4px 0 !important; }
     /* company switcher field on dark */
     section[data-testid="stSidebar"] [data-baseweb="select"] > div{
-        background:#0a1623; border:1.5px solid var(--accent); border-radius:8px;
-        color:#f3dccf; font-size:13px; min-height:36px;
+        background:#0A1020; border:1.5px solid var(--accent); border-radius:8px;
+        color:#FFE3D6; font-size:13px; min-height:36px;
     }
     section[data-testid="stSidebar"] hr{ border-color:var(--ink-line); }
 
@@ -522,13 +533,17 @@ st.markdown("""
     [data-testid="stExpander"] summary p{ font-size:12.5px !important; font-weight:700 !important; }
     [data-testid="stExpanderDetails"]{ padding-top:.3rem !important; }
     [data-testid="stCheckbox"] label p{ font-size:12px !important; }
+    /* Info / warning / success boxes: same compact text size as the rest */
+    section[data-testid="stMain"] [data-testid="stAlert"] p{
+        font-size:13px !important; line-height:1.45 !important;
+    }
     section[data-testid="stMain"] [data-testid="stHorizontalBlock"]{ gap:.5rem !important; }
 
     /* Input fields */
     .stTextInput > div > div > input,
     .stSelectbox > div > div {
         border-radius: 8px;
-        border: 1.5px solid #c5d8ec;
+        border: 1.5px solid #C7D2FE;
         font-size: 14px;
     }
 
@@ -542,7 +557,7 @@ st.markdown("""
         margin-top: 32px;
     }
     .footer span {
-        color: #1f4e79;
+        color: #2F54EB;
         font-weight: 700;
     }
 
@@ -600,7 +615,8 @@ def _logo_data_uri():
 
 # ── Left-sidebar navigation (grouped, WeAudit-style) ─────────────────────────
 _NAV_GROUPS = [
-    ("WORKFLOW", [("extract", "📋 Extract & Consolidate"),
+    ("WORKFLOW", [("overview", "🏠 Overview"),
+                  ("extract", "📋 Extract & Consolidate"),
                   ("analysis", "📊 Analysis"),
                   ("tdsrules", "📐 TDS Rules")]),
     ("AUDIT MODULES", [("scrutiny", "📘 Ledger Scrutiny"),
@@ -618,7 +634,7 @@ def _render_nav(is_dev):
     """Grouped nav in the sidebar — each group is a collapsible dropdown; the one
     holding the active page opens by default. Returns the active page id."""
     if st.session_state.get("nav_page") not in _NAV_IDS:
-        st.session_state["nav_page"] = "extract"
+        st.session_state["nav_page"] = "overview"
     active_page = st.session_state["nav_page"]
     groups = list(_NAV_GROUPS) + ([_NAV_NCE] if is_dev else [])
     for title, items in groups:
@@ -637,7 +653,7 @@ def _manage_dialog(company_name):
     """Create / delete a company and add tax years — kept out of the main chrome.
     Uses _pending_* keys + rerun so we never assign a widget key after the
     sidebar/top-bar widgets have already rendered this run."""
-    t_new, t_year, t_del = st.tabs(["➕ New company", "📅 Add tax year", "🗑️ Delete"])
+    t_new, t_year, t_del = st.tabs(["➕ New company", "✏️ Company type & years", "🗑️ Delete"])
 
     with t_new:
         nm = st.text_input("Company name", key="mng_new_name", placeholder="e.g. ABC Pvt Ltd")
@@ -648,6 +664,10 @@ def _manage_dialog(company_name):
                         help="Group Concern = multiple branches/companies extracted "
                              "branch-wise and consolidated. You can change this later "
                              "from the Manage dialog.")
+        _et = st.selectbox("Entity type", ["— Not set —"] + fs_grouping.ALL_ENTITY_TYPES,
+                           key="mng_new_etype",
+                           help="Shown beside the company name. You can change it later "
+                                "from the Manage dialog.")
         if st.button("Create company", key="mng_new_btn", type="primary", width="stretch"):
             nm = (nm or "").strip()
             if not nm:
@@ -658,6 +678,8 @@ def _manage_dialog(company_name):
                 fs_engine.set_current_fy(nm, fy)
                 fs_engine.set_previous_fy(nm, _fy_prev(fy))
                 fs_engine.set_is_group(nm, _grp == "Group Concern")
+                if _et in fs_grouping.ALL_ENTITY_TYPES:
+                    fs_engine.set_entity_type(nm, _et)
                 st.session_state["_pending_company"] = nm
                 st.session_state["_pending_fy"] = fy
                 st.session_state["flash"] = (
@@ -674,10 +696,19 @@ def _manage_dialog(company_name):
             _g = st.radio("Company type", ["Single Company", "Group Concern"],
                           index=1 if _cur_grp else 0, horizontal=True,
                           key="mng_edit_group")
+            _et_opts = ["— Not set —"] + fs_grouping.ALL_ENTITY_TYPES
+            _cur_et = fs_engine.get_entity_type(company_name)
+            if _cur_et and _cur_et not in _et_opts:
+                _et_opts.append(_cur_et)
+            _et = st.selectbox("Entity type", _et_opts,
+                               index=_et_opts.index(_cur_et) if _cur_et else 0,
+                               key=f"mng_edit_etype_{company_name}")
             if st.button("💾 Save company type", key="mng_edit_group_btn", width="stretch"):
                 fs_engine.set_is_group(company_name, _g == "Group Concern")
+                fs_engine.set_entity_type(company_name, "" if _et == "— Not set —" else _et)
                 st.session_state["concern_type"] = _g
-                st.session_state["flash"] = ("success", f"✅ {company_name} set as {_g}.")
+                _lbl = _g + (f", {_et}" if _et != "— Not set —" else "")
+                st.session_state["flash"] = ("success", f"✅ {company_name} set as {_lbl}.")
                 st.rerun()
             st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
             existing = paths.list_years(company_name)
@@ -861,12 +892,12 @@ def render_sidebar():
                       if _logo else
                       '<div style="height:30px;width:30px;border-radius:7px;background:#17283b;'
                       'display:flex;align-items:center;justify-content:center;'
-                      'font-weight:800;color:#D97757;font-size:14px;">CA</div>')
+                      'font-weight:800;color:#FF7A45;font-size:14px;">CA</div>')
         st.markdown(f"""
         <div style="display:flex; align-items:center; gap:10px; padding:2px 2px 4px 2px;">
             {_logo_html}
             <div style="line-height:1.05;">
-                <div style="font-size:18px; font-weight:800; letter-spacing:.02em; color:#D97757;">Audit&nbsp;Lite</div>
+                <div style="font-size:18px; font-weight:800; letter-spacing:.02em; color:#FF7A45;">Audit&nbsp;Lite</div>
                 <div style="font-size:8.5px; font-weight:700; letter-spacing:.18em;
                             white-space:nowrap; color:#9aa3ad; margin-top:4px;">BY&nbsp;CA&nbsp;DSP</div>
             </div>
@@ -897,7 +928,7 @@ def render_sidebar():
         else:
             company_name = ""
             st.caption("No companies yet — use Manage to create one.")
-        if st.button("⚙️ Manage companies & years", key="btn_manage", width="stretch"):
+        if st.button("⚙️ Companies & years", key="btn_manage", width="stretch"):
             _manage_dialog(company_name)
         # Company type is a saved company attribute (set at creation / Manage) — make
         # it the single source of truth for extraction + consolidation + 43B(h), so
@@ -916,7 +947,7 @@ def render_sidebar():
         st.markdown("<hr style='margin:10px 0 8px 0; border:none; "
                     "border-top:1px solid rgba(255,255,255,.07);'>", unsafe_allow_html=True)
         st.markdown(f"<div style='font-size:9.5px; color:#8696a6; padding:2px;'>"
-                    f"LS Tool &nbsp;·&nbsp; v{html.escape(_app_version())}</div>",
+                    f"Audit Lite &nbsp;·&nbsp; v{html.escape(_app_version())}</div>",
                     unsafe_allow_html=True)
 
         st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
@@ -1064,279 +1095,453 @@ if company_name:
             "same year.")
 
 
-# ── Page: Extract & Consolidate ──────────────────────────────────────────────
-if _page == "extract":
-    show_company_info(company_name, active_fy)
-    if company_name and not active_fy:
-        st.warning("⚠️ Select or create a **Tax Year** in the header to begin.")
+# ── Page: Overview (start page) ─────────────────────────────────────────────
+def _go(page):
+    """Button callback: switch page (runs before widgets render)."""
+    st.session_state["nav_page"] = page
+
+
+def _year_signature(company, fy):
+    """Cheap change-marker for a year's files, so the overview cache refreshes
+    the moment any step writes something."""
+    sig = 0.0
+    try:
+        for d in (paths.extracted_dir(company, fy), paths.consolidated_dir(company, fy),
+                  paths.analysis_dir(company, fy), paths.config_dir(company, fy),
+                  paths.msme_dir(company, fy)):
+            if d.exists():
+                for e in os.scandir(d):
+                    sig = max(sig, e.stat().st_mtime)
+    except OSError:
+        pass
+    return sig
+
+
+@st.cache_data(show_spinner=False)
+def _overview_status(company, fy, is_group, files_sig):
+    # files_sig must NOT start with "_": Streamlit leaves "_" arguments out of the
+    # cache key, which kept showing a stale overview after a step ran.
+    import overview_engine
+    return overview_engine.status(company, fy, is_group)
+
+
+if _page == "overview":
     st.markdown("""
     <div class="card">
-        <div class="card-title">📋 Step 1 — Extract & Consolidate</div>
+        <div class="card-title">🏠 Overview</div>
+        <div class="card-desc">Where this client's year stands, and what to do next.</div>
+    </div>
+    """, unsafe_allow_html=True)
+    if not company_name:
+        pass
+    elif not active_fy:
+        st.warning("⚠️ Select or create a **Tax Year** in the header to begin.")
+    else:
+        _grp = st.session_state.get("concern_type") == "Group Concern"
+        ov = _overview_status(company_name, active_fy, _grp,
+                              _year_signature(company_name, active_fy))
+        nxt = ov["next"]
+        n_done = sum(1 for s in ov["steps"] if s["done"])
+        if nxt:
+            nc1, nc2 = st.columns([4, 1], vertical_alignment="center")
+            nc1.info(f"**Next step: {nxt['label']}** — {nxt['detail']}  \n"
+                     f"{n_done} of {len(ov['steps'])} workflow steps done for {active_fy}.")
+            nc2.button(f"Go ▶", key="ov_next", type="primary", width="stretch",
+                       on_click=_go, args=(nxt["page"],))
+        else:
+            st.success(f"✅ All {len(ov['steps'])} workflow steps are done for {active_fy}. "
+                       "Review the findings below.")
+
+        def _step_card(col, s, num=None):
+            ok = s["done"]
+            icon, colr = (("✓", "#16a34a") if ok else ("–", "#94a3b8") if ok is None
+                          else ("○", "#f97316"))
+            col.markdown(
+                f"<div style='background:#fff;border:1px solid #e5e9f5;border-radius:10px;"
+                f"padding:10px 12px;height:132px;overflow:hidden;'>"
+                f"<div style='font-size:12px;font-weight:700;color:#1f2a37;'>"
+                f"<span style='display:inline-block;width:20px;height:20px;border-radius:50%;"
+                f"background:{colr};color:#fff;text-align:center;line-height:20px;"
+                f"font-size:12px;margin-right:6px;'>{icon}</span>"
+                f"{(str(num) + '. ') if num else ''}{html.escape(s['label'])}</div>"
+                f"<div style='font-size:12px;color:#475569;margin-top:6px;'>"
+                f"{html.escape(s['detail'] or '')}</div>"
+                f"<div style='font-size:11px;color:#94a3b8;margin-top:2px;'>"
+                f"{html.escape(s['when'] or '')}</div></div>", unsafe_allow_html=True)
+            col.button("Open", key=f"ov_open_{s['key']}", width="stretch",
+                       on_click=_go, args=(s["page"],))
+
+        st.markdown("##### Workflow")
+        cols = st.columns(len(ov["steps"]))
+        for i, (c, s) in enumerate(zip(cols, ov["steps"]), start=1):
+            _step_card(c, s, i)
+
+        st.markdown("##### Audit modules")
+        cols = st.columns(len(ov["modules"]))
+        for c, m in zip(cols, ov["modules"]):
+            _step_card(c, m)
+
+        # Headline findings
+        sc = next((s for s in ov["steps"] if s["key"] == "scrutiny"), None)
+        msme = next((m for m in ov["modules"] if m["key"] == "msme"), None)
+        if (sc and sc.get("counts")) or (msme and msme.get("amount") is not None):
+            st.markdown("##### Findings")
+            f1, f2 = st.columns([3, 2])
+            if sc and sc.get("counts"):
+                from engines.ls_engine import SCRUTINY_REMARKS
+                flagged = sorted([c for c in sc["counts"] if c[1] > 0], key=lambda c: -c[1])
+                with f1:
+                    if flagged:
+                        rows = "".join(
+                            f"<div style='display:flex;justify-content:space-between;"
+                            f"padding:4px 0;border-bottom:1px solid #f1f5f9;font-size:12px;'>"
+                            f"<span>{html.escape(SCRUTINY_REMARKS.get(n, {}).get('title', n.replace('_', ' ')))}</span>"
+                            f"<b style='color:#f97316;'>{k}</b></div>"
+                            for n, k in flagged[:8])
+                        more = (f"<div style='font-size:11px;color:#94a3b8;margin-top:4px;'>"
+                                f"+ {len(flagged) - 8} more</div>" if len(flagged) > 8 else "")
+                        st.markdown(
+                            "<div style='background:#fff;border:1px solid #e5e9f5;"
+                            "border-radius:10px;padding:10px 14px;'>"
+                            "<div style='font-size:12px;font-weight:700;margin-bottom:4px;'>"
+                            f"Ledger scrutiny — {len(flagged)} check(s) with exceptions</div>"
+                            f"{rows}{more}</div>", unsafe_allow_html=True)
+                    else:
+                        st.success("✅ Ledger scrutiny: no exceptions in any check.")
+            if msme and msme.get("amount") is not None:
+                summary_card(f2, "43B(h) disallowance", indian_format(msme["amount"]),
+                             "#dc2626" if msme["amount"] else "#16a34a")
+
+
+# ── Page: Extract & Consolidate ──────────────────────────────────────────────
+if _page == "extract":
+    st.markdown("""
+    <div class="card">
+        <div class="card-title">📋 Extract & Consolidate</div>
         <div class="card-desc">
             Connect to Tally, extract branch-wise data and consolidate.
         </div>
     </div>
     """, unsafe_allow_html=True)
+    if company_name and not active_fy:
+        st.warning("⚠️ Select or create a **Tax Year** in the header to begin.")
+    show_company_info(company_name, active_fy)
 
-    left_col, divider_col, right_col = st.columns([10, 1, 10])
+    if company_name and active_fy:
+        left_col, divider_col, right_col = st.columns([10, 1, 10])
 
-    # ── LEFT: Extract ─────────────────────────────────────────────────────────
-    with left_col:
-        st.markdown("#### 1️⃣ Connect & Extract")
+        # ── LEFT: Extract ─────────────────────────────────────────────────────────
+        with left_col:
+            st.markdown("#### 1️⃣ Connect & Extract")
 
-        # Connect button
-        if st.button("🔌 Connect to Tally", key="btn_connect",
-                     width="stretch"):
-            with busy_overlay("Connecting to Tally…"):
-                success, message = extract_engine.test_connection()
-                st.session_state["tally_connected"] = success
-                st.session_state["tally_status_msg"] = message
-                # Second check: what is Tally ACTUALLY holding right now? The
-                # extraction has no date filter, so the open company + current
-                # period decide what comes out.
-                st.session_state["tally_info"] = (
-                    extract_engine.get_tally_status() if success else None)
+            # Connect button
+            if st.button("🔌 Connect to Tally", key="btn_connect",
+                         width="stretch"):
+                with busy_overlay("Connecting to Tally…"):
+                    success, message = extract_engine.test_connection()
+                    st.session_state["tally_connected"] = success
+                    st.session_state["tally_status_msg"] = message
+                    # Second check: what is Tally ACTUALLY holding right now? The
+                    # extraction has no date filter, so the open company + current
+                    # period decide what comes out.
+                    st.session_state["tally_info"] = (
+                        extract_engine.get_tally_status() if success else None)
 
-        # Connection status
-        if st.session_state.get("tally_connected"):
-            st.markdown(
-                '<div class="status-success">✅ Connected to Tally on port 9400</div>',
-                unsafe_allow_html=True
-            )
+            # Connection status
+            if st.session_state.get("tally_connected"):
+                st.markdown(
+                    '<div class="status-success">✅ Connected to Tally on port 9400</div>',
+                    unsafe_allow_html=True
+                )
 
-            _ti = st.session_state.get("tally_info") or {}
-            _cos = _ti.get("companies") or []
-            _pf, _pt = _ti.get("period_from", ""), _ti.get("period_to", "")
-            _act, _multi = _ti.get("active_guess", ""), _ti.get("multi", False)
+                _ti = st.session_state.get("tally_info") or {}
+                _cos = _ti.get("companies") or []
+                _pf, _pt = _ti.get("period_from", ""), _ti.get("period_to", "")
+                _act, _multi = _ti.get("active_guess", ""), _ti.get("multi", False)
 
-            # Cross-check the loaded period against the FY selected in the app.
-            # Compare the FROM year and TO year separately — searching the whole
-            # string is too loose (a 2024-25 period also contains "2025").
-            def _year_of(s):
-                for g in re.findall(r"\d{4}", str(s)):
-                    if 1990 <= int(g) <= 2100:
-                        return int(g)
-                return None
+                # Cross-check the loaded period against the FY selected in the app.
+                # Compare the FROM year and TO year separately — searching the whole
+                # string is too loose (a 2024-25 period also contains "2025").
+                def _year_of(s):
+                    for g in re.findall(r"\d{4}", str(s)):
+                        if 1990 <= int(g) <= 2100:
+                            return int(g)
+                    return None
 
-            _fy_warn = ""
-            _y_from, _y_to = _year_of(_pf), _year_of(_pt)
-            _m = re.match(r"(\d{4})\D+(\d{2,4})", str(active_fy).strip()) if active_fy else None
-            if _m and _y_from:
-                _exp_from = int(_m.group(1))
-                _e = _m.group(2)
-                _exp_to = int(_e) if len(_e) == 4 else _exp_from + 1
-                _bad = []
-                if _y_from != _exp_from:
-                    _bad.append(f"starts in <b>{_y_from}</b> (expected {_exp_from})")
-                if _y_to and _y_to != _exp_to:
-                    _bad.append(f"ends in <b>{_y_to}</b> (expected {_exp_to})")
-                if _bad:
-                    _fy_warn = f"⚠️ Does not match the selected FY <b>{active_fy}</b>."
+                _fy_warn = ""
+                _y_from, _y_to = _year_of(_pf), _year_of(_pt)
+                _m = re.match(r"(\d{4})\D+(\d{2,4})", str(active_fy).strip()) if active_fy else None
+                if _m and _y_from:
+                    _exp_from = int(_m.group(1))
+                    _e = _m.group(2)
+                    _exp_to = int(_e) if len(_e) == 4 else _exp_from + 1
+                    _bad = []
+                    if _y_from != _exp_from:
+                        _bad.append(f"starts in <b>{_y_from}</b> (expected {_exp_from})")
+                    if _y_to and _y_to != _exp_to:
+                        _bad.append(f"ends in <b>{_y_to}</b> (expected {_exp_to})")
+                    if _bad:
+                        _fy_warn = f"⚠️ Does not match the selected FY <b>{active_fy}</b>."
 
-            _period = f"{_pf} → {_pt}" if _pf and _pt else (_pf or "—")
-            # Tally can't say which loaded company is active, so name it only
-            # when there's exactly one; otherwise list them rather than guess.
-            if _act:
-                _co_line = f"📂 Company: <b>{_act}</b>"
-            elif _cos:
-                _co_line = ("📂 Companies loaded: <b>" + "</b>, <b>".join(_cos)
-                            + "</b><br><span style='font-size:12px;'>Keep only one open "
-                              "so this can confirm which is being extracted.</span>")
+                _period = f"{_pf} → {_pt}" if _pf and _pt else (_pf or "—")
+                # Tally can't say which loaded company is active, so name it only
+                # when there's exactly one; otherwise list them rather than guess.
+                if _act:
+                    _co_line = f"📂 Company: <b>{_act}</b>"
+                elif _cos:
+                    _co_line = ("📂 Companies loaded: <b>" + "</b>, <b>".join(_cos)
+                                + "</b><br><span style='font-size:12px;'>Keep only one open "
+                                  "so this can confirm which is being extracted.</span>")
+                else:
+                    _co_line = "📂 Company: <b>—</b>"
+
+                _bg, _br, _fg = ("#ffebee", "#c62828", "#b71c1c") if _fy_warn \
+                    else ("#e8f5e9", "#2e7d32", "#1b5e20") if _act \
+                    else ("#fff8e1", "#ffa000", "#e65100")
+                st.markdown(f"""
+                <div style="background:{_bg}; border-left:4px solid {_br};
+                            padding:10px 12px; border-radius:8px;
+                            color:{_fg}; font-size:13px; margin:8px 0; line-height:1.8;">
+                    {_co_line}<br>
+                    📅 Period: <b>{_period}</b>
+                    {('<br>' + _fy_warn) if _fy_warn else ''}
+                </div>
+                """, unsafe_allow_html=True)
+
+            elif "tally_connected" in st.session_state and \
+                    not st.session_state["tally_connected"]:
+                st.markdown(
+                    '<div class="status-error">❌ Failed — Change Tally ODBC port to 9400</div>',
+                    unsafe_allow_html=True
+                )
+
+            st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
+
+            # Company type is set on the company (creation / Manage) — shown here, not re-asked.
+            concern_type = st.session_state.get("concern_type", "Single Company")
+            _multi_mode = False
+            if concern_type == "Group Concern":
+                _how = st.radio(
+                    "How to extract", ["All branches at once", "One branch at a time"],
+                    horizontal=True, key="extract_how",
+                    help="All branches at once: open every branch company together in Tally "
+                         "(needs LS_V5.tdl); each company becomes a branch, named after it. "
+                         "One branch at a time: open one branch, type its name, extract, repeat.")
+                _multi_mode = _how == "All branches at once"
+            if _multi_mode:
+                st.info("🏢 **Group Concern:** open all branch companies together in Tally, "
+                        "tick them below, extract once, then Consolidate. Untick a **group "
+                        "company**: it only repeats its members' vouchers.")
+                _loaded = (st.session_state.get("tally_info") or {}).get("companies") or []
+                if not st.session_state.get("tally_connected"):
+                    st.caption("🔌 Connect to Tally first to list the open companies.")
+                elif not _loaded:
+                    st.warning("⚠️ No companies found in Tally.")
+                _pick = st.multiselect("Companies to extract (each one = a branch)",
+                                       _loaded, default=_loaded, key="multi_companies")
+                _old = extract_engine.list_existing_branches(company_name, active_fy) \
+                    if company_name and active_fy else []
+                _gone = [b for b in _old
+                         if b.lower() not in {extract_engine.branch_file_stem(c).lower() for c in _pick}]
+                _replace = st.checkbox(
+                    "Replace previously extracted branches of this year", value=True,
+                    key="multi_replace",
+                    help="Removes this year's branch files that are not in this run, so an "
+                         "old branch is not consolidated twice. Previous-year files are kept.")
+                if _replace and _gone and _pick:
+                    st.caption("Will be removed: " + ", ".join(b.replace("_", " ") for b in _gone))
+                if st.button("▶ Extract selected companies", key="btn_extract_multi", type="primary",
+                             width="stretch"):
+                    if not company_name or not active_fy:
+                        st.error("⚠️ Please select a company and a tax year first.")
+                    elif not st.session_state.get("tally_connected"):
+                        st.error("⚠️ Please connect to Tally first.")
+                    elif not _pick:
+                        st.error("⚠️ Tick at least one company.")
+                    else:
+                        with busy_overlay("Extracting all branches from Tally…"):
+                            try:
+                                _r = extract_engine.main_multi(company_name, active_fy, _pick,
+                                                               replace_existing=_replace)
+                                _lines = "<br>".join(
+                                    f"📁 {co}: {n:,} lines, {l:,} ledgers"
+                                    for co, _s, n, l in _r["branches"])
+                                st.session_state["extract_status"] = (
+                                    f"✅ Extracted {len(_r['branches'])} branch(es) in "
+                                    f"{_r['seconds']} seconds<br>{_lines}"
+                                    + "".join(f"<br>⚠️ {w}" for w in _r["warnings"])
+                                    + "<br>Next: ▶ Run Consolidation.")
+                            except Exception as e:
+                                st.session_state["extract_status"] = f"❌ Error: {e}"
+                branch_name = ""
+            elif concern_type == "Group Concern":
+                st.markdown(
+                    "<div style='background:#EEF2FF;border-left:4px solid #2F54EB;"
+                    "padding:6px 10px;border-radius:6px;font-size:12px;'>🏢 <b>Group Concern</b>"
+                    " — extract each branch separately (one branch per run), then Consolidate.</div>",
+                    unsafe_allow_html=True)
+                branch_name = st.text_input(
+                    "Branch Name",
+                    placeholder="e.g. Bangalore, Mumbai, HO...",
+                    key="branch_extract")
             else:
-                _co_line = "📂 Company: <b>—</b>"
+                st.caption("🏢 Single Company. Change to *Group Concern* in **Manage companies** "
+                           "if this client has multiple branches.")
+                branch_name = (company_name or "Main").strip().replace(" ", "_")
 
-            _bg, _br, _fg = ("#ffebee", "#c62828", "#b71c1c") if _fy_warn \
-                else ("#e8f5e9", "#2e7d32", "#1b5e20") if _act \
-                else ("#fff8e1", "#ffa000", "#e65100")
-            st.markdown(f"""
-            <div style="background:{_bg}; border-left:4px solid {_br};
-                        padding:10px 12px; border-radius:8px;
-                        color:{_fg}; font-size:13px; margin:8px 0; line-height:1.8;">
-                {_co_line}<br>
-                📅 Period: <b>{_period}</b>
-                {('<br>' + _fy_warn) if _fy_warn else ''}
+            if not _multi_mode and st.button("▶ Run Extraction", key="btn_extract", type="primary",
+                                             width="stretch"):
+                if not company_name:
+                    st.markdown(
+                        '<div class="status-error">⚠️ Please select a company first.</div>',
+                        unsafe_allow_html=True
+                    )
+                elif not active_fy:
+                    st.markdown(
+                        '<div class="status-error">⚠️ Please select a tax year first.</div>',
+                        unsafe_allow_html=True
+                    )
+                elif not st.session_state.get("tally_connected"):
+                    st.markdown(
+                        '<div class="status-error">⚠️ Please connect to Tally first.</div>',
+                        unsafe_allow_html=True
+                    )
+                elif not branch_name:
+                    st.markdown(
+                        '<div class="status-error">⚠️ Branch name is required.</div>',
+                        unsafe_allow_html=True
+                    )
+                else:
+                    base_dir = str(paths.extracted_dir(company_name, active_fy))
+                    txn_file = os.path.join(
+                        base_dir,
+                        f"{branch_name.strip().replace(' ', '_')}_Transactions.csv"
+                    )
+                    if os.path.exists(txn_file):
+                        st.warning(
+                            f"⚠️ Data for '{branch_name}' exists. Will be overwritten."
+                        )
+                    with busy_overlay("Extracting data from Tally…"):
+                        try:
+                            time_taken = extract_engine.main(
+                                company_name, active_fy, branch_name,
+                                concern_type=st.session_state.get("concern_type", "Single Company")
+                            )
+                            st.session_state["extract_status"] = \
+                                f"✅ Extracted in {time_taken} seconds"
+                            st.session_state["extract_branch"] = branch_name
+                        except Exception as e:
+                            st.session_state["extract_status"] = f"❌ Error: {e}"
+
+            # Persistent extract status
+            if "extract_status" in st.session_state:
+                color = "status-success" if "✅" in st.session_state["extract_status"] \
+                    else "status-error"
+                st.markdown(
+                    f'<div class="{color}">{st.session_state["extract_status"]}</div>',
+                    unsafe_allow_html=True
+                )
+
+        # ── DIVIDER ───────────────────────────────────────────────────────────────
+        with divider_col:
+            st.markdown("""
+            <div style="border-left: 2px solid #C7D2FE; 
+                        height: 100%; 
+                        min-height: 400px;
+                        margin: 0 auto;">
             </div>
             """, unsafe_allow_html=True)
 
-        elif "tally_connected" in st.session_state and \
-                not st.session_state["tally_connected"]:
-            st.markdown(
-                '<div class="status-error">❌ Failed — Change Tally ODBC port to 9400</div>',
-                unsafe_allow_html=True
-            )
+        # ── RIGHT: Consolidate ────────────────────────────────────────────────────
+        with right_col:
+            st.markdown("#### 2️⃣ Consolidate")
 
-        st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
-
-        # Company type is set on the company (creation / Manage) — shown here, not re-asked.
-        concern_type = st.session_state.get("concern_type", "Single Company")
-        if concern_type == "Group Concern":
-            st.markdown(
-                "<div style='background:#eef4fb;border-left:4px solid #1f4e79;"
-                "padding:6px 10px;border-radius:6px;font-size:12px;'>🏢 <b>Group Concern</b>"
-                " — extract each branch separately (one branch per run), then Consolidate.</div>",
-                unsafe_allow_html=True)
-            branch_name = st.text_input(
-                "Branch Name",
-                placeholder="e.g. Bangalore, Mumbai, HO...",
-                key="branch_extract")
-        else:
-            st.caption("🏢 Single Company. Change to *Group Concern* in **Manage companies** "
-                       "if this client has multiple branches.")
-            branch_name = (company_name or "Main").strip().replace(" ", "_")
-
-        if st.button("▶ Run Extraction", key="btn_extract",
-                     width="stretch"):
-            if not company_name:
-                st.markdown(
-                    '<div class="status-error">⚠️ Please select a company first.</div>',
-                    unsafe_allow_html=True
-                )
-            elif not active_fy:
-                st.markdown(
-                    '<div class="status-error">⚠️ Please select a tax year first.</div>',
-                    unsafe_allow_html=True
-                )
-            elif not st.session_state.get("tally_connected"):
-                st.markdown(
-                    '<div class="status-error">⚠️ Please connect to Tally first.</div>',
-                    unsafe_allow_html=True
-                )
-            elif not branch_name:
-                st.markdown(
-                    '<div class="status-error">⚠️ Branch name is required.</div>',
-                    unsafe_allow_html=True
-                )
-            else:
-                base_dir = str(paths.extracted_dir(company_name, active_fy))
-                txn_file = os.path.join(
-                    base_dir,
-                    f"{branch_name.strip().replace(' ', '_')}_Transactions.csv"
-                )
-                if os.path.exists(txn_file):
-                    st.warning(
-                        f"⚠️ Data for '{branch_name}' exists. Will be overwritten."
+            if st.session_state.get("concern_type", "Single Company") == "Single Company":
+                st.info("ℹ️ Not required for Single Company. Data is ready for Analysis.")
+            elif st.button("▶ Run Consolidation", key="btn_consolidate", type="primary",
+                         width="stretch"):
+                if not company_name:
+                    st.markdown(
+                        '<div class="status-error">⚠️ Please select a company first.</div>',
+                        unsafe_allow_html=True
                     )
-                with busy_overlay("Extracting data from Tally…"):
-                    try:
-                        time_taken = extract_engine.main(
-                            company_name, active_fy, branch_name,
-                            concern_type=st.session_state.get("concern_type", "Single Company")
-                        )
-                        st.session_state["extract_status"] = \
-                            f"✅ Extracted in {time_taken} seconds"
-                        st.session_state["extract_branch"] = branch_name
-                    except Exception as e:
-                        st.session_state["extract_status"] = f"❌ Error: {e}"
+                elif not active_fy:
+                    st.markdown(
+                        '<div class="status-error">⚠️ Please select a tax year first.</div>',
+                        unsafe_allow_html=True
+                    )
+                else:
+                    with busy_overlay("Consolidating…"):
+                        try:
+                            consolidate_engine.main(company_name, active_fy)
 
-        # Persistent extract status
-        if "extract_status" in st.session_state:
-            color = "status-success" if "✅" in st.session_state["extract_status"] \
-                else "status-error"
-            st.markdown(
-                f'<div class="{color}">{st.session_state["extract_status"]}</div>',
-                unsafe_allow_html=True
-            )
+                            # Get branch info
+                            extracted_dir = str(paths.extracted_dir(company_name, active_fy))
+                            branch_files = [
+                                f.replace("_Transactions.csv", "")
+                                for f in os.listdir(extracted_dir)
+                                if f.endswith("_Transactions.csv")
+                            ] if os.path.exists(extracted_dir) else []
 
-    # ── DIVIDER ───────────────────────────────────────────────────────────────
-    with divider_col:
-        st.markdown("""
-        <div style="border-left: 2px solid #c5d8ec; 
-                    height: 100%; 
-                    min-height: 400px;
-                    margin: 0 auto;">
-        </div>
-        """, unsafe_allow_html=True)
+                            from datetime import datetime
+                            conso_time = datetime.now().strftime("%d-%b-%Y %I:%M %p")
 
-    # ── RIGHT: Consolidate ────────────────────────────────────────────────────
-    with right_col:
-        st.markdown("#### 2️⃣ Consolidate")
+                            st.session_state["conso_status"] = "✅ Consolidation completed"
+                            st.session_state["conso_branches"] = branch_files
+                            st.session_state["conso_time"] = conso_time
 
-        if st.session_state.get("concern_type", "Single Company") == "Single Company":
-            st.info("ℹ️ Not required for Single Company. Data is ready for Analysis.")
-        elif st.button("▶ Run Consolidation", key="btn_consolidate",
-                     width="stretch"):
-            if not company_name:
+                        except Exception as e:
+                            st.session_state["conso_status"] = f"❌ Error: {e}"
+                            st.session_state["conso_branches"] = []
+                            st.session_state["conso_time"] = ""
+
+            # Persistent consolidation status
+            if "conso_status" in st.session_state:
+                color = "status-success" if "✅" in st.session_state["conso_status"] \
+                    else "status-error"
                 st.markdown(
-                    '<div class="status-error">⚠️ Please select a company first.</div>',
+                    f'<div class="{color}">{st.session_state["conso_status"]}</div>',
                     unsafe_allow_html=True
                 )
-            elif not active_fy:
-                st.markdown(
-                    '<div class="status-error">⚠️ Please select a tax year first.</div>',
-                    unsafe_allow_html=True
-                )
-            else:
-                with busy_overlay("Consolidating…"):
-                    try:
-                        consolidate_engine.main(company_name, active_fy)
 
-                        # Get branch info
-                        extracted_dir = str(paths.extracted_dir(company_name, active_fy))
-                        branch_files = [
-                            f.replace("_Transactions.csv", "")
-                            for f in os.listdir(extracted_dir)
-                            if f.endswith("_Transactions.csv")
-                        ] if os.path.exists(extracted_dir) else []
-
-                        from datetime import datetime
-                        conso_time = datetime.now().strftime("%d-%b-%Y %I:%M %p")
-
-                        st.session_state["conso_status"] = "✅ Consolidation completed"
-                        st.session_state["conso_branches"] = branch_files
-                        st.session_state["conso_time"] = conso_time
-
-                    except Exception as e:
-                        st.session_state["conso_status"] = f"❌ Error: {e}"
-                        st.session_state["conso_branches"] = []
-                        st.session_state["conso_time"] = ""
-
-        # Persistent consolidation status
-        if "conso_status" in st.session_state:
-            color = "status-success" if "✅" in st.session_state["conso_status"] \
-                else "status-error"
-            st.markdown(
-                f'<div class="{color}">{st.session_state["conso_status"]}</div>',
-                unsafe_allow_html=True
-            )
-
-            if st.session_state.get("conso_branches"):
-                branches = st.session_state["conso_branches"]
-                branch_list = " | ".join(branches)
-                st.markdown(f"""
-                <div style="background:#f0f4f8; border-radius:8px;
-                            padding:10px 14px; margin-top:8px;
-                            font-size:13px;">
-                    <b>Branches ({len(branches)}):</b><br>
-                    {branch_list}<br><br>
-                    <b>Last Consolidated:</b> 
-                    {st.session_state.get('conso_time', '')}
-                </div>
-                """, unsafe_allow_html=True)
+                if st.session_state.get("conso_branches"):
+                    branches = st.session_state["conso_branches"]
+                    branch_list = " | ".join(branches)
+                    st.markdown(f"""
+                    <div style="background:#F3F6FF; border-radius:8px;
+                                padding:10px 14px; margin-top:8px;
+                                font-size:13px;">
+                        <b>Branches ({len(branches)}):</b><br>
+                        {branch_list}<br><br>
+                        <b>Last Consolidated:</b> 
+                        {st.session_state.get('conso_time', '')}
+                    </div>
+                    """, unsafe_allow_html=True)
 
 
 # ── Page: Analysis ────────────────────────────────────────────────────────────
 if _page == "analysis":
+    st.markdown("""
+    <div class="card">
+        <div class="card-title">📊 Analysis</div>
+        <div class="card-desc">
+            Run TDS and expense analysis reports on consolidated data.
+            Reports are saved in this year's <b>analysis</b> folder (📂 Open data folder).
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
     if company_name and not active_fy:
         st.warning("⚠️ Select or create a **Tax Year** in the header to begin.")
     analysis_info = company_info.get_analysis_info(company_name, active_fy) if active_fy else {}
     if analysis_info:
         st.markdown(f"""
-        <div style="background:#f0f4f8; border-radius:8px;
+        <div style="background:#F3F6FF; border-radius:8px;
                     padding:10px 14px; margin-bottom:10px;
-                    border-left:4px solid #1f4e79; font-size:12px;">
+                    border-left:4px solid #2F54EB; font-size:12px;">
             🕒 <b>Last Analysis Run:</b> {analysis_info.get('last_run','')} &nbsp;|&nbsp;
             📋 <b>Reports:</b> {', '.join(analysis_info.get('reports', []))}
         </div>
         """, unsafe_allow_html=True)
-    st.markdown("""
-    <div class="card">
-        <div class="card-title">3️⃣ Analysis</div>
-        <div class="card-desc">
-            Run TDS and expense analysis reports on consolidated data.
-            Output saved to <code>data/{company}/analysis/</code>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
 
     a_left, a_div, a_right = st.columns([10, 1, 10])
 
@@ -1412,7 +1617,7 @@ if _page == "analysis":
     # ── DIVIDER ───────────────────────────────────────────────────────────────
     with a_div:
         st.markdown("""
-        <div style="border-left: 2px solid #c5d8ec;
+        <div style="border-left: 2px solid #C7D2FE;
                     height: 100%;
                     min-height: 400px;
                     margin: 0 auto;">
@@ -1512,7 +1717,7 @@ if _page == "analysis":
         st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
 
         # Run button
-        if st.button("▶ Run Analysis", key="btn_analysis",
+        if st.button("▶ Run Analysis", key="btn_analysis", type="primary",
                      width="stretch"):
             if not company_name:
                 st.markdown(
@@ -1838,7 +2043,7 @@ if _page == "tdsrules":
                         .lsmap-wrap { max-height:480px; overflow-y:auto; border:1px solid #e0e0e0; border-radius:6px; }
                         .lsmap { width:100%; border-collapse:collapse; font-size:13px; }
                         .lsmap th, .lsmap td { border-bottom:1px solid #ececec; padding:6px 8px; text-align:left; vertical-align:top; }
-                        .lsmap th { background:#1f4e79; color:#fff; position:sticky; top:0; z-index:1; }
+                        .lsmap th { background:#2F54EB; color:#fff; position:sticky; top:0; z-index:1; }
                         .lsmap td.lg  { white-space:normal; word-break:break-word; }
                         .lsmap td.sec { width:90px; white-space:normal; word-break:break-word; }
                         .lsmap td.stt { width:36px; text-align:center; }
@@ -1859,10 +2064,10 @@ from engines.ls_engine import SCRUTINY_REMARKS
 if _page == "scrutiny":
     st.markdown("""
     <div class="card">
-        <div class="card-title">📘 Step 4 — Ledger Scrutiny</div>
+        <div class="card-title">📘 Ledger Scrutiny</div>
         <div class="card-desc">
             Run ledger scrutiny checks on consolidated master data.
-            Output saved to <code>data/{company}/analysis/</code>
+            Reports are saved in this year's <b>analysis</b> folder (📂 Open data folder).
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -1983,7 +2188,7 @@ if _page == "scrutiny":
 
     sc_top1, sc_top2, sc_top3 = st.columns([3, 3, 3])
     with sc_top1:
-        if st.button("▶ Run Ledger Scrutiny", key="btn_scrutiny",
+        if st.button("▶ Run Ledger Scrutiny", key="btn_scrutiny", type="primary",
                      width="stretch"):
             if not company_name:
                 st.markdown('<div class="status-error">⚠️ Please select a company first.</div>',
@@ -2054,73 +2259,74 @@ if _page == "scrutiny":
                 st.rerun()
             _zw = "​" * st.session_state.get("sc_min_ver", 0)
 
-            for idx, (sheet_name, df) in enumerate(
-                {k: v for k, v in sc_data.items() if k != 'Index'}.items(), start=1):
+            from engines.ls_engine import SCRUTINY_REMARKS
+            # Report order gives each check its number; show checks WITH findings
+            # first (most rows first), and fold the clean ones into one group.
+            _checks = [(i, n, d) for i, (n, d) in enumerate(
+                [(k, v) for k, v in sc_data.items() if k != 'Index'], start=1)]
+            _flag = sorted([c for c in _checks if len(c[2])], key=lambda c: -len(c[2]))
+            _clean = [c for c in _checks if not len(c[2])]
+            st.markdown(
+                f"<div style='font-size:13px;margin:4px 0 8px 0;'><b>{len(_checks)}</b> checks · "
+                f"<b style='color:#f97316;'>{len(_flag)} with exceptions</b> · "
+                f"<b style='color:#16a34a;'>{len(_clean)} clean</b></div>",
+                unsafe_allow_html=True)
+
+            def _show_check(idx, sheet_name, df):
                 row_count = len(df)
-                if row_count == 0:
-                    badge_color = "#e8f5e9"
-                    badge_text  = "#2e7d32"
-                    badge_label = "0 rows"
-                elif row_count <= 5:
-                    badge_color = "#fff8e1"
-                    badge_text  = "#e65100"
-                    badge_label = f"{row_count} rows"
-                else:
-                    badge_color = "#ffebee"
-                    badge_text  = "#c62828"
-                    badge_label = f"{row_count} rows"
-                
-                from engines.ls_engine import SCRUTINY_REMARKS
-                info         = SCRUTINY_REMARKS.get(sheet_name, {})
+                badge_label = f"{row_count} row{'' if row_count == 1 else 's'}"
+                info = SCRUTINY_REMARKS.get(sheet_name, {})
                 display_name = info.get('title', sheet_name.replace("_", " "))
-                label = (
-                    f"{idx}. {display_name} &nbsp;"
-                    f'<span style="background:{badge_color}; color:{badge_text}; '
-                    f'font-size:11px; padding:2px 10px; border-radius:6px;">'
-                    f'{badge_label}</span>'
-                )
-
                 with st.expander(f"{idx}. {display_name} — {badge_label}{_zw}"):
-                        info = SCRUTINY_REMARKS.get(sheet_name, {})
-                        if info.get('remarks') or info.get('action'):
-                            st.markdown(f"""
-                            <div style="background:#f0f4f8; border-left:4px solid #2e75b6;
-                                        padding:8px 12px; border-radius:6px;
-                                        font-size:12px; margin-bottom:8px;">
-                                {"<b>📌 Remarks:</b> " + info['remarks'] + "<br>" if info.get('remarks') else ""}
-                                {"<b>✅ Action:</b> " + info['action'] if info.get('action') else ""}
-                            </div>
-                            """, unsafe_allow_html=True)
-                        dfx = _arrow_safe(df)
-                        if df.empty:
-                            st.success("✅ No issues found.")
-                        else:
-                            # counts stay plain numbers, not rupee-formatted
-                            _skip_sc = ['$VoucherNumber', 'VoucherNumber',
-                                        'No_of_Invoices', 'Months Present',
-                                        'Months Missing']
+                    if info.get('remarks') or info.get('action'):
+                        st.markdown(f"""
+                        <div style="background:#F3F6FF; border-left:4px solid #597EF7;
+                                    padding:8px 12px; border-radius:6px;
+                                    font-size:12px; margin-bottom:8px;">
+                            {"<b>📌 Remarks:</b> " + info['remarks'] + "<br>" if info.get('remarks') else ""}
+                            {"<b>✅ Action:</b> " + info['action'] if info.get('action') else ""}
+                        </div>
+                        """, unsafe_allow_html=True)
+                    dfx = _arrow_safe(df)
+                    # counts stay plain numbers, not rupee-formatted
+                    _skip_sc = ['$VoucherNumber', 'VoucherNumber',
+                                'No_of_Invoices', 'Months Present',
+                                'Months Missing']
 
-                            def fmt_sc(styler):
-                                num_cols = [c for c in dfx.select_dtypes(include='number').columns
-                                            if c not in _skip_sc]
-                                return styler.format({c: lambda x: indian_format(x) if pd.notna(x) else '' for c in num_cols})
-                            safe_styled_df(
-                                dfx, fmt_sc, skip_fmt=_skip_sc,
-                                hide_index=True,
-                                width="stretch",
-                                height=min(len(df) * 30 + 36, 400)
-                            )
-                        out_sc = io.BytesIO()
-                        with pd.ExcelWriter(out_sc, engine='openpyxl') as writer:
-                            df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
-                        out_sc.seek(0)
-                        st.download_button(
-                            "📥 Download",
-                            data=out_sc,
-                            file_name=f"{sheet_name}_{company_name}.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            key=f"btn_dl_sc_{idx}"
-                        )
+                    def fmt_sc(styler):
+                        num_cols = [c for c in dfx.select_dtypes(include='number').columns
+                                    if c not in _skip_sc]
+                        return styler.format({c: lambda x: indian_format(x) if pd.notna(x) else '' for c in num_cols})
+                    safe_styled_df(
+                        dfx, fmt_sc, skip_fmt=_skip_sc,
+                        hide_index=True,
+                        width="stretch",
+                        height=min(len(df) * 30 + 36, 400)
+                    )
+                    out_sc = io.BytesIO()
+                    with pd.ExcelWriter(out_sc, engine='openpyxl') as writer:
+                        df.to_excel(writer, sheet_name=sheet_name[:31], index=False)
+                    out_sc.seek(0)
+                    st.download_button(
+                        "📥 Download",
+                        data=out_sc,
+                        file_name=f"{sheet_name}_{company_name}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key=f"btn_dl_sc_{idx}"
+                    )
+
+            for idx, sheet_name, df in _flag:
+                _show_check(idx, sheet_name, df)
+            if not _flag:
+                st.success("✅ No exceptions in any check.")
+            if _clean:
+                with st.expander(f"✅ Checks with no exceptions ({len(_clean)}){_zw}"):
+                    for idx, sheet_name, _df in _clean:
+                        _t = SCRUTINY_REMARKS.get(sheet_name, {}).get(
+                            'title', sheet_name.replace("_", " "))
+                        st.markdown(f"<div style='font-size:12px;padding:2px 0;'>"
+                                    f"<span style='color:#16a34a;'>✓</span> {idx}. "
+                                    f"{html.escape(_t)}</div>", unsafe_allow_html=True)
 
 # ── Tab 4: Viewer ─────────────────────────────────────────────────────────────
 if _page == "viewer":
@@ -2364,7 +2570,7 @@ if _page == "viewer":
                     <div style="background:white; border-radius:10px;
                                 padding:12px; box-shadow:0 2px 8px rgba(0,0,0,0.06);">
                         <div style="font-size:13px; font-weight:700;
-                                    color:#1f4e79; margin-bottom:10px;">
+                                    color:#2F54EB; margin-bottom:10px;">
                             🔍 Filters
                         </div>
                     </div>
@@ -2437,7 +2643,7 @@ if _page == "viewer":
                         filtered_df['Ledger Parent'].isin(selected_led_parents)]
                 
                 with right:
-                    def summary_card(col, label, value, color="#1f4e79"):
+                    def summary_card(col, label, value, color="#2F54EB"):
                         col.markdown(f"""
                         <div style="background:white; padding:10px 14px;
                                     border-radius:10px;
@@ -2569,7 +2775,7 @@ if _page == "viewer":
 
                             s1, s2, s3, s4 = st.columns(4)
                             summary_card(s1, "Total Expense",
-                                        indian_format(total_expense), "#1f4e79")
+                                        indian_format(total_expense), "#2F54EB")
                             summary_card(s2, "TDS as per Books",
                                         indian_format(total_tds_books), "#2e7d32")
                             summary_card(s3, "TDS as per Winman",
@@ -3023,7 +3229,7 @@ if _page == "viewer":
                                              if c in display_pur.columns), None)
                             total_tds_pur = display_pur[_tds_col].sum() if _tds_col else 0
                             s1, s2 = st.columns(2)
-                            summary_card(s1, "Total Purchase", indian_format(total_pur), "#1f4e79")
+                            summary_card(s1, "Total Purchase", indian_format(total_pur), "#2F54EB")
                             summary_card(s2, "TDS on Purchase", indian_format(total_tds_pur), "#2e7d32")
                             def _sty_pur(s):
                                 s = s.apply(highlight_ambiguous, axis=1)
@@ -3062,7 +3268,7 @@ if _page == "viewer":
                             total_sales = filtered_sal[amt_cols].sum().sum() \
                                 if amt_cols else 0
                             summary_card(s1, "Total Sales",
-                                        indian_format(total_sales), "#1f4e79")
+                                        indian_format(total_sales), "#2F54EB")
 
                             def fmt_sal(styler):
                                 num_cols = filtered_sal.select_dtypes(include='number').columns
@@ -3152,7 +3358,7 @@ if _page == "related":
                                 unsafe_allow_html=True)
                     selected_rp_file = None
 
-                if st.button("▶ Run Report", key="btn_run_rp",
+                if st.button("▶ Run Report", key="btn_run_rp", type="primary",
                              width="stretch"):
                     if not selected_rp:
                         st.error("⚠️ Select at least one party.")
@@ -3189,9 +3395,9 @@ if _page == "related":
                         # Summary cards
                         s1, s2, s3, s4 = st.columns(4)
                         summary_card(s1, "Total Opening",
-                            indian_format(rp_df['$OpeningBalance'].sum()), "#1f4e79")
+                            indian_format(rp_df['$OpeningBalance'].sum()), "#2F54EB")
                         summary_card(s2, "Total Closing",
-                            indian_format(rp_df['$ClosingBalance'].sum()), "#1f4e79")
+                            indian_format(rp_df['$ClosingBalance'].sum()), "#2F54EB")
                         summary_card(s3, "Total Sales",
                             indian_format(rp_df['Total_Sales'].sum()), "#2e7d32")
                         summary_card(s4, "Total Purchases",
@@ -3675,6 +3881,10 @@ if _page == "msme":
         _branches = msme_engine.detect_branches(company_name, cur_fy)
         _is_group = (st.session_state.get("concern_type") == "Group Concern"
                      or len(_branches) > 1)
+        # Long branch names (whole Tally company names) must not push Party off screen.
+        _BRANCH_COLCFG = {"Branch": st.column_config.TextColumn(
+            "Branch", width="medium",
+            help="Full Tally company name. Drag the column edge to widen it.")}
         def _hide_branch(df):
             return df.drop(columns=["Branch"]) if (not _is_group and df is not None
                                                    and "Branch" in getattr(df, "columns", [])) else df
@@ -3721,11 +3931,15 @@ if _page == "msme":
             st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
             st.markdown("**Edit inline** (or use the template above for bulk):")
 
+            # Read-only amount shown in Indian format (saving never reads it).
+            _tmpl_view = tmpl.copy()
+            _tmpl_view["Closing Balance"] = _tmpl_view["Closing Balance"].map(inr_plain)
             edited = st.data_editor(
-                tmpl, hide_index=True, width="stretch", num_rows="fixed",
+                _tmpl_view, hide_index=True, width="stretch", num_rows="fixed",
                 disabled=["Branch", "Party", "Closing Balance", "GSTIN"],
                 column_config={
-                    "Closing Balance": st.column_config.NumberColumn(format="%.2f"),
+                    **_BRANCH_COLCFG,
+                    "Closing Balance": st.column_config.TextColumn(),
                     "Registered (Yes/No)": st.column_config.SelectboxColumn(options=msme_engine.YESNO),
                     "Classification (Micro/Small/Medium)": st.column_config.SelectboxColumn(options=msme_engine.CLASS_OPTS),
                     "Type (Manufacturer/Service/Trader)": st.column_config.SelectboxColumn(options=msme_engine.TYPE_OPTS),
@@ -3747,7 +3961,7 @@ if _page == "msme":
             summary_card(c1, "Disallowed (43B(h))", indian_format(s["disallowed"]), "#c62828")
             summary_card(c2, "Verify next year", indian_format(s["within_time"]), "#e65100")
             summary_card(c3, "Undated opening", indian_format(s["undated"]), "#e65100")
-            summary_card(c4, "Applicable suppliers", str(s["applicable_parties"]), "#1f4e79")
+            summary_card(c4, "Applicable suppliers", str(s["applicable_parties"]), "#2F54EB")
 
             if res["recon"]:
                 st.warning("⚠️ Opening balance did not match last year's saved closing "
@@ -3778,6 +3992,7 @@ if _page == "msme":
                 else:
                     st.dataframe(_fmt_amt(dis_df.drop(columns=_drop).style),
                                  hide_index=True, width="stretch",
+                                 column_config=_BRANCH_COLCFG,
                                  height=dynamic_height(dis_df))
                     st.caption("Unpaid beyond 15/45 days as on 31-Mar → disallowed u/s 43B(h).")
 
@@ -3798,10 +4013,52 @@ if _page == "msme":
                         "whether each bill was paid by its due date. Flag only.")
 
                     _vb = ""
-                    if _is_group:
+                    _ny_multi = _is_group and st.radio(
+                        "How to extract", ["All branches at once", "One branch at a time"],
+                        horizontal=True, key="msme_verify_how",
+                        help="All branches at once: open every branch's next-year company "
+                             "together in Tally (needs LS_V5.tdl). One branch at a time: open "
+                             "one, type its name, extract, repeat.") == "All branches at once"
+                    if _ny_multi:
+                        st.caption("**Group concern:** open every branch's **next-year** company "
+                                   "together in Tally (same period from 01-Apr), list them, untick "
+                                   "a group company, and extract once. Payments are pooled by "
+                                   "party across branches.")
+                        if st.button("🔌 List companies open in Tally", key="btn_msme_ny_list"):
+                            from engines import extract_engine
+                            _ts = extract_engine.get_tally_status()
+                            st.session_state["msme_ny_companies"] = _ts.get("companies") or []
+                            if not _ts.get("ok"):
+                                st.error(f"❌ {_ts.get('error') or 'Could not read Tally.'}")
+                        _ny_cos = st.session_state.get("msme_ny_companies") or []
+                        _ny_pick = st.multiselect("Next-year companies to extract (each one = a branch)",
+                                                  _ny_cos, default=_ny_cos, key="msme_ny_pick")
+                        if st.button("📥 Extract next-year payments of selected companies & verify",
+                                     key="btn_msme_verify_multi", type="primary", width="stretch"):
+                            if not _ny_pick:
+                                st.error("⚠️ List the open companies and tick at least one.")
+                            else:
+                                try:
+                                    from engines import extract_engine
+                                    _r = extract_engine.extract_msme_verify_multi(
+                                        company_name, cur_fy, _ny_pick)
+                                    st.session_state["msme_verify_done"] = True
+                                    st.session_state["msme_verify_msg"] = (
+                                        "✅ Extracted & verified: " + "; ".join(
+                                            f"{c}: {n} creditor line(s)" for c, n in _r["branches"]),
+                                        _r["warnings"])
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"❌ {e}")
+                        _vm = st.session_state.get("msme_verify_msg")
+                        if _vm:
+                            st.success(_vm[0])
+                            for _w in _vm[1]:
+                                st.warning(f"⚠️ {_w}")
+                    elif _is_group:
                         st.caption("**Group concern:** open EACH branch's next-year "
                                    "company in Tally, type its branch name, and extract "
-                                   "once per branch — they accumulate (same names as Step 1).")
+                                   "once per branch — they accumulate (same names as on the Extract page).")
                         _vb = st.text_input("Branch Name (next-year company open in Tally)",
                                             placeholder="e.g. Bangalore, Mumbai, HO...",
                                             key="msme_verify_branch")
@@ -3809,8 +4066,9 @@ if _page == "msme":
                         if _done_b:
                             st.caption(f"Branches extracted so far: **{', '.join(_done_b)}**")
 
-                    if st.button("📥 Extract next-year payments from Tally & verify",
-                                 key="btn_msme_verify", width="stretch"):
+                    if not _ny_multi and st.button(
+                            "📥 Extract next-year payments from Tally & verify",
+                            key="btn_msme_verify", type="primary", width="stretch"):
                         if _is_group and not _vb.strip():
                             st.error("⚠️ Enter the branch name of the next-year company open in Tally.")
                         else:
@@ -3850,6 +4108,7 @@ if _page == "msme":
                         return [f'background-color:{bg}'] * len(row)
                     st.dataframe(_fmt_amt(show_df.style.apply(_hlv, axis=1)),
                                  hide_index=True, width="stretch",
+                                 column_config=_BRANCH_COLCFG,
                                  height=dynamic_height(show_df))
                     st.caption("🟢 paid within due → not disallowed • 🔴 paid after due → "
                                "review (stricter view may disallow) • 🟠 unpaid / pending.")
@@ -3861,7 +4120,8 @@ if _page == "msme":
                 else:
                     st.dataframe(
                         edf.style.format({"Closing": lambda x: indian_format(x)}),
-                        hide_index=True, width="stretch", height=dynamic_height(edf))
+                        hide_index=True, width="stretch", column_config=_BRANCH_COLCFG,
+                        height=dynamic_height(edf))
 
             # ── Save pending + export (final paper = 3 sheets) ────────────────
             ec1, ec2 = st.columns([1, 1])
@@ -3980,7 +4240,7 @@ if _page == "clause44":
         summary_card(m1, "Total expenditure (2)", indian_format(s["total"]))
         summary_card(m2, "Registered (6)", indian_format(s["registered"]), "#2e9e5b")
         summary_card(m3, "Not registered (7)", indian_format(s["not_registered"]), "#8a5a12")
-        summary_card(m4, "Under review", indian_format(s.get("review", 0.0)), "#D97757")
+        summary_card(m4, "Under review", indian_format(s.get("review", 0.0)), "#FF7A45")
         if s.get("review", 0.0) > 0.5:
             st.markdown(
                 f'<div class="status-running">⚠️ {indian_format(s["review"])} is under review '
@@ -4049,11 +4309,13 @@ if _page == "clause44":
                 st.caption("**Review** = registered but no GST seen on the voucher — set each "
                            "to Exempt / Other registered / Composition. Composition cannot be "
                            "detected from Tally. Anything left as Review stays out of (3)/(4)/(5).")
+                _rs_view = rs.copy()     # read-only amount in Indian format
+                _rs_view["Amount"] = _rs_view["Amount"].map(inr_plain)
                 edited = st.data_editor(
-                    rs, hide_index=True, width="stretch", num_rows="fixed",
+                    _rs_view, hide_index=True, width="stretch", num_rows="fixed",
                     disabled=["Party", "GSTIN", "Amount"],
                     column_config={
-                        "Amount": st.column_config.NumberColumn(format="%.2f"),
+                        "Amount": st.column_config.TextColumn(),
                         "Category": st.column_config.SelectboxColumn(
                             options=clause44_engine.CATEGORY_OPTS),
                     }, key="c44_sup_editor")
@@ -4110,6 +4372,6 @@ st.markdown("""
 <div style="text-align:center; color:#aaa; font-size:11px;
             padding:8px 0; border-top:1px solid #e0e0e0; margin-top:8px;">
     Audit Lite &nbsp;|&nbsp;
-    Created by <b style="color:#1f4e79;">CA DSP</b>
+    Created by <b style="color:#2F54EB;">CA DSP</b>
 </div>
 """, unsafe_allow_html=True)

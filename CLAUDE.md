@@ -423,6 +423,7 @@ only openpyxl ships now).
 - `msme_engine.py` — 43B(h) MSME disallowance working paper (fy-scoped, supplier master + FIFO ageing).
 - `clause44_engine.py` — Form 3CD Clause 44 GST expenditure break-up.
 - `company_info.py` — per-year config getters/setters (now take `fy`).
+- `overview_engine.py` — Overview page status (read-only; no UI).
 - `fs_*.py` + `fs_ui.py` — NCE Financials (see that section).
 - `version.txt`, `changelog.txt` — release version and notes.
 - `engines/` — Tally extraction & consolidation + ledger-scrutiny engine (all take `fy`).
@@ -430,18 +431,32 @@ only openpyxl ships now).
 ### UI navigation (2026-06 redesign — left sidebar, not top tabs)
 `streamlit_app.py` renders a **left sidebar** (`render_sidebar` → `company_name, page`) +
 a **main-area top bar** (`render_topbar(company_name)` → `active_fy`), then dispatches each
-module with `if _page == "<id>":` (page ids: extract / analysis / tdsrules / scrutiny /
-viewer / related / msme / clause44 / nce). The old `st.tabs` layout is gone.
+module with `if _page == "<id>":` (page ids: overview / extract / analysis / tdsrules / scrutiny /
+viewer / related / msme / clause44 / nce). The old `st.tabs` layout is gone. **`overview` is the
+start page:** `overview_engine.status(company, fy, is_group)` reads the saved files only (extract,
+consolidation freshness, analysis_info, TDS rules, latest scrutiny report row counts via openpyxl
+read-only, related parties, MSME disallowance via `msme_engine.compute` with the same previous year as
+the MSME page) → step cards + "Next step" button (`_go` on_click callback) + top scrutiny findings.
+Cached with `_year_signature` (max mtime of the year's folders). The **scrutiny viewer** lists checks
+with exceptions first (most rows first, report numbers kept) and folds clean checks into one group.
 - **Sidebar** = brand wordmark, `COMPANY WORKSPACE` selectbox, **⚙️ Manage companies & years**
   dialog (`_manage_dialog`: create / add-year / delete — uses `_pending_company`/`_pending_fy`
-  + `st.rerun` so it never sets a widget key after instantiation), grouped nav buttons
+  + `st.rerun` so it never sets a widget key after instantiation; also sets Single/Group and the
+  **entity type** from `fs_grouping.ALL_ENTITY_TYPES` via `fs_engine.get/set_entity_type` — blank until
+  chosen, NOT defaulted to Partnership Firm; NCE treats blank like a firm), grouped nav buttons
   (`_NAV_GROUPS`: WORKFLOW = Extract/Analysis/TDS Rules · AUDIT MODULES = Scrutiny/TDS
   Compliance/Related Parties/43B(h) MSME/Clause 44 · FINANCIALS = NCE, dev-only), version +
   Update at the bottom. Active page = button `type="primary"`.
 - **Top bar** = entity name + type, **Financial Year selectbox** (drives `active_fy`, sets
   `fs_engine.set_current_fy/previous_fy`), **🔄 Sync** (jumps to Extract).
-- **Design system** (CSS in the big `<style>`): deep-ink navy sidebar + **amber `#d6a14a`** accent
-  (active-nav spine, logo, avatar); flat brand-navy buttons (no gradients); system fonts (NOT Inter);
+- **Design system** (CSS in the big `<style>`, 2026-12 "energetic" palette): midnight sidebar
+  `--ink #0F1629`, brand **royal blue `#2F54EB`** (hover `#1D39C4`), accent **coral-orange `#FF7A45`**
+  (active-nav spine, logo). Streamlit's own widgets (radio/checkbox/chips/primary buttons) get the
+  blue via `--theme.primaryColor` in `app_launch.py` + `run.bat` (a `.streamlit/config.toml` would not
+  reach updates). Main "▶ Run …" actions are `type="primary"` (solid); others outlined. Product name
+  shown everywhere is **Audit Lite**; file names (`LS_Tool_Setup.exe`, update ZIPs, install folder)
+  and the installer `AppId` ("LS Tool") stay, so updates and upgrades keep working. Read-only amounts
+  in edit grids are shown as text via `inr_plain` (Indian grouping). Flat buttons (no gradients); system fonts (NOT Inter);
   monospace + tabular numerals for figures; **compact forms** (labels 11px, input/select boxes ~32px —
   shrink the baseweb wrapper, not just the input). Keep `header` visible (don't `visibility:hidden` it)
   or the sidebar expand arrow disappears; pin sidebar width only when `aria-expanded="true"` so
@@ -485,7 +500,7 @@ needs it. Split work accordingly:
 **Layer 1 — compile/import check (any time, no Tally).** After every edit:
 ```
 cd "D:\Dev\Ledger_Scrutiny_Tool"
-python\python.exe -m py_compile streamlit_app.py paths.py migrate.py tds_engine.py tds_rules_engine.py gst_engine.py viewer_engine.py msme_engine.py clause44_engine.py company_info.py fs_engine.py fs_ui.py engines\*.py
+python\python.exe -m py_compile streamlit_app.py paths.py migrate.py overview_engine.py tds_engine.py tds_rules_engine.py gst_engine.py viewer_engine.py msme_engine.py clause44_engine.py company_info.py fs_engine.py fs_ui.py engines\*.py
 ```
 
 **Layer 2 — run engines offline against real sample data (no Tally).**
@@ -501,6 +516,22 @@ Scrutiny checks live in `engines/ls_engine.py` (`LSEngine.run_scrutiny`); each `
 becomes a sheet, with title/remarks/action in the `SCRUTINY_REMARKS` dict. Newest check:
 `Recurring_Monthly_Expenses` — keyword-detected monthly expenses (rent/EB/salary/interest…)
 shown as a month-wise (Apr→Mar) amount grid with blank/low months flagged.
+
+**Multi-company extract (group concern, 2026-11):** `tally_tdl/LS_V5.tdl` = LS_V4 (`DB_Mini`,
+`DB_Lite`) + `LS_Companies`/`DB_Mini_Multi`/`Ledger_Multi`/`Groups_Multi` (`Collection : X_Each :
+LS_Companies` runs X inside every loaded company; `$$LoopCollObj:$Name` = `CompanyName`). Verified on
+live Tally: lookups read each company's own masters. Extract page → Group Concern → **All branches at
+once**: tick the open companies (untick a group company — it repeats its members' vouchers; Tally has
+NO usable group-company flag, and asking for unknown fields like `$IsGroupCompany` FREEZES Tally) →
+`extract_engine.main_multi(company, fy, companies, replace_existing)` writes one
+`<branch_file_stem(company)>_Transactions/_MasterData.csv` per company via the shared
+`_finish_extract` (identical to a one-branch `main()` run), warns when two companies have identical
+vouchers, and (default) removes this year's other branch files. `consolidate_engine.get_branch_name`
+now keeps the whole file stem (underscores → spaces; it used to keep only the first word) and
+consolidation skips `PrevYear_*` files. Test: `tests\multi_extract_test.py` (fake ODBC). 43B(h) next-year
+verification has the same option (MSME → Verify tab → Group Concern → All branches at once →
+`extract_engine.extract_msme_verify_multi`, one `msme_verify_<stem>.csv` per company; payments are
+pooled by party, branch is display-only). No previous-year multi pull: every install starts fresh.
 
 **OB check, group concern (2026-06):** `LSEngine(..., prev_branch_pairs={branch: (prev_csv,
 curr_csv)})` runs `Opening_Balance_Mismatch` **branch-wise** (Branch column added) — each branch's

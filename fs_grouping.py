@@ -391,7 +391,12 @@ BORDER_LIST = list(BORDERS.keys())
 FONTS = ["Calibri", "Arial", "Times New Roman", "Georgia", "Verdana"]
 
 ROUND_OFF_OPTIONS = ["In Rs", "Rs '00", "Rs '000", "Rs Lakhs", "Rs Crores"]
-ENTITY_TYPE_OPTIONS = ["Proprietorship", "Partnership Firm", "LLP"]
+ENTITY_TYPE_OPTIONS = ["Proprietorship", "Partnership Firm", "LLP"]   # NCE statements
+# Every entity type a client can be (Manage companies). The NCE financials only
+# apply to the first three; the rest are shown as a label only.
+ALL_ENTITY_TYPES = ENTITY_TYPE_OPTIONS + [
+    "Private Limited Company", "Public Limited Company", "One Person Company",
+    "Trust", "Society", "AOP / BOI", "HUF", "Others"]
 DESIGNATION_OPTIONS = ["Partner", "Designated Partner", "Proprietor"]
 
 

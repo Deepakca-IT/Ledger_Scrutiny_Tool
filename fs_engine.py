@@ -51,7 +51,9 @@ def _default_entity():
     return {
         "current_fy": None, "previous_fy": None,
         "is_group": False,
-        "entity": {"name": "", "address": "", "type": "Partnership Firm",
+        # type stays blank until the user picks one (Manage companies); a wrong
+        # default showed every company as a Partnership Firm.
+        "entity": {"name": "", "address": "", "type": "",
                    "pan": "", "llpin": "", "nature_of_business": ""},
         "period": {"cy": {"date": 31, "month": "March", "year": 2026},
                    "py": {"date": 31, "month": "March", "year": 2025}},
@@ -648,6 +650,17 @@ def get_is_group(company):
 def set_is_group(company, is_group):
     ent = load_entity(company)
     ent['is_group'] = bool(is_group)
+    save_entity(company, ent)
+
+
+def get_entity_type(company):
+    """Entity type chosen in Manage companies ('' = not chosen yet)."""
+    return str(load_entity(company)["entity"].get("type") or "")
+
+
+def set_entity_type(company, etype):
+    ent = load_entity(company)
+    ent["entity"]["type"] = str(etype or "")
     save_entity(company, ent)
 
 
