@@ -845,6 +845,103 @@ class busy_overlay:
         return False
 
 
+@st.dialog("⏱ Auto-sync from Tally", width="large")
+def _auto_sync_dialog():
+    """Choose companies + times; create the Windows schedule; run now; see results."""
+    import auto_sync
+    st.info("Extracts the chosen companies from Tally on a schedule, without opening the "
+            "app: from **1-April up to the date you choose** (today, end of last month or a "
+            "fixed date), using the Tally company / branches you last "
+            "extracted by hand. **Keep Tally open with these companies loaded** (the Tally "
+            "whose title shows **:9400**) and the PC logged in.")
+    s = auto_sync.load_settings()
+    all_cos = load_company_list()
+    picked = st.multiselect("Companies to sync", all_cos,
+                            default=[c for c in s.get("companies", []) if c in all_cos],
+                            key="as_companies",
+                            help="Each must have been extracted once with Tally XML.")
+    # Up to: per company (start is always 1-April).
+    _labels = auto_sync.UPTO_MODES
+    _rev = {v: k for k, v in _labels.items()}
+    _saved_upto = s.get("upto", {})
+    _ed = pd.DataFrame([{
+        "Company": c,
+        "Up to": _labels.get(_saved_upto.get(c, {}).get("mode", "today"), "Today"),
+        "Fixed date": (pd.to_datetime(_saved_upto[c]["date"]).date()
+                       if _saved_upto.get(c, {}).get("date") else None),
+    } for c in picked], columns=["Company", "Up to", "Fixed date"])
+    _upto_rows = st.data_editor(
+        _ed, hide_index=True, width="stretch", num_rows="fixed", key="as_upto",
+        disabled=["Company"],
+        column_config={
+            "Up to": st.column_config.SelectboxColumn(options=list(_labels.values()), required=True,
+                                                      help="Extraction always starts on 1-April."),
+            "Fixed date": st.column_config.DateColumn(format="DD-MM-YYYY",
+                                                      help="Only used when 'Up to' is Fixed date."),
+        }) if picked else _ed
+    _upto = {}
+    _upto_err = []
+    for _, r in _upto_rows.iterrows():
+        mode = _rev.get(r["Up to"], "today")
+        rule = {"mode": mode}
+        if mode == "fixed":
+            if pd.isna(r["Fixed date"]) or r["Fixed date"] is None:
+                _upto_err.append(r["Company"])
+            else:
+                rule["date"] = pd.to_datetime(r["Fixed date"]).date().isoformat()
+        _upto[r["Company"]] = rule
+    if _upto_err:
+        st.error("Enter the fixed date for: " + ", ".join(_upto_err))
+    times = st.text_input("Times (24-hour, comma separated)",
+                          value=", ".join(s.get("times", ["02:00"])), key="as_times",
+                          help="For example 02:00, or 13:00, 02:00 for twice a day.")
+    rerun = st.checkbox("Re-run Ledger Scrutiny after each sync",
+                        value=bool(s.get("rerun_scrutiny", False)), key="as_rerun")
+    import re as _re
+    _tl = [x.strip() for x in times.split(",") if x.strip()]
+    _bad = [x for x in _tl if not _re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", x)]
+    if _bad:
+        st.error("Use times like 02:00 or 13:30. Not valid: " + ", ".join(_bad))
+    for c in picked:   # a company the job can't sync yet
+        fy, _ = auto_sync.target_for(c, {"upto": _upto})
+        if not fy or not company_info._load_list(c, fy, "tally_companies.json"):
+            st.warning(f"⚠️ **{c}**: extract it once by hand with **Tally XML** "
+                       f"({fy or 'no tax year'}) so auto-sync knows which Tally company to use.")
+    c1, c2, c3 = st.columns(3)
+    if c1.button("💾 Save & schedule", type="primary", width="stretch", key="as_save",
+                 disabled=bool(_bad) or not _tl or bool(_upto_err)):
+        auto_sync.save_settings({"companies": picked, "times": _tl, "rerun_scrutiny": rerun,
+                                 "upto": _upto})
+        if picked:
+            ok, msg = auto_sync.schedule(_tl)
+        else:
+            auto_sync.unschedule()
+            ok, msg = True, "No companies chosen: schedule removed."
+        (st.success if ok else st.error)(("✅ " if ok else "❌ ") + msg)
+    if c2.button("▶ Run now", width="stretch", key="as_run",
+                 disabled=not s.get("companies"),
+                 help="Runs the saved choice now, in the background."):
+        auto_sync.run_now_in_background()
+        st.success("✅ Started. Results appear below and on the Overview in a minute or two.")
+    if c3.button("🗑 Remove schedule", width="stretch", key="as_remove"):
+        auto_sync.unschedule()
+        st.success("✅ Windows schedule removed (settings kept).")
+    tasks = auto_sync.scheduled_tasks()
+    st.caption("Windows schedule: " + (", ".join(tasks) if tasks else "none"))
+    rows = []
+    for c in s.get("companies", []):
+        fy, _u = auto_sync.target_for(c, s)
+        stt = auto_sync.last_status(c, fy) if fy else None
+        rows.append({"Company": c, "Year": fy or "—",
+                     "Next sync up to": f"{_u:%d-%b-%Y}",
+                     "Last sync": stt["when"] if stt else "never",
+                     "Result": ("✅ " if stt and stt["ok"] else "❌ " if stt else "")
+                     + (stt["message"] if stt else "")})
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    st.caption(f"Log files: {auto_sync.log_dir()}")
+
+
 @st.dialog("🗂 Data folder (LAN sharing)")
 def _data_location_dialog():
     """Per-PC setting: point this install at a shared LAN folder so every office
@@ -965,6 +1062,8 @@ def render_sidebar():
         if st.button("🗂 Data folder (LAN sharing)", key="btn_data_folder",
                      width="stretch"):
             _data_location_dialog()
+        if st.button("⏱ Auto-sync from Tally", key="btn_auto_sync", width="stretch"):
+            _auto_sync_dialog()
         # Open the current data folder in Explorer (opens on this PC).
         if st.button("📂 Open data folder", key="btn_open_data_folder", width="stretch"):
             try:
@@ -1189,6 +1288,18 @@ if _page == "overview":
         _grp = st.session_state.get("concern_type") == "Group Concern"
         ov = _overview_status(company_name, active_fy, _grp,
                               _year_signature(company_name, active_fy))
+        try:
+            import auto_sync as _as
+            if company_name in _as.load_settings().get("companies", []):
+                _ls = _as.last_status(company_name, active_fy)
+                if _ls is None:
+                    st.caption("⏱ Auto-sync: scheduled, not run yet.")
+                elif _ls["ok"]:
+                    st.caption(f"⏱ Last auto-sync: **{_ls['when']}** ✓ — {_ls['message']}")
+                else:
+                    st.error(f"⏱ Auto-sync failed on {_ls['when']}: {_ls['message']}")
+        except Exception:
+            pass
         nxt = ov["next"]
         n_done = sum(1 for s in ov["steps"] if s["done"])
         if nxt:
@@ -1614,7 +1725,7 @@ if _page == "extract":
                                 replace_existing=_xrep, upto=_xupto,
                                 progress=lambda _t, _f: _bar.progress(_f, text=_t))
                             _bar.empty()
-                            if _is_grp and _r["branches"]:
+                            if _r["branches"]:   # remembered for the next run and auto-sync
                                 company_info.save_company_selection(company_name, active_fy, _xpick)
                             _lines = "<br>".join(f"📁 {co}: {n:,} lines, {l:,} ledgers"
                                                  for co, _s, n, l in _r["branches"])

@@ -19,6 +19,9 @@ Upgrading from an older licensed version starts with empty data. The old `Docume
 - Tally is read one month at a time, so large companies do not run Tally out of memory.
 - Use **Report period** at the top of every page to choose the months the reports cover.
 
+## Auto-sync (optional)
+Sidebar → **⏱ Auto-sync from Tally**: choose companies and times, then **Save & schedule**. Windows runs the sync at those times without opening the app: each company is extracted from 1-April up to the date you choose for it (**today**, **end of last month** or a **fixed date**) using the Tally company/branches you last extracted by hand (do one manual **Tally XML** extraction first). Keep Tally open with those companies loaded (the Tally whose title shows **:9400**) and the PC logged in. The Overview shows the last result; log files are in the `logs` folder beside the data.
+
 ## Updates
 The app checks GitHub once a day. A new version downloads in the background and installs the next time you open the app. Use **Check for updates** in the sidebar to check now. If a release needs new Python packages, the app asks you to run the new installer instead.
 

@@ -247,6 +247,50 @@ check((paths.consolidated_dir("Test Single XML", FY) / "Transactions_1.csv").exi
       and (paths.consolidated_dir("Test Single XML", FY) / "Conso_MasterData.csv").exists(),
       "XML: single company written straight to consolidated")
 
+# 7. Auto-sync (scheduled job) against the same fake XML Tally
+import auto_sync  # noqa: E402
+import company_info  # noqa: E402
+from datetime import date as _date  # noqa: E402
+import fs_engine  # noqa: E402
+fs_engine.set_is_group(CO2, True)                               # group concern, as set in Manage
+company_info.save_company_selection(CO2, FY, [A, B])            # as after a manual run
+paths.ensure_year("Never Extracted", FY)
+auto_sync.save_settings({"companies": [CO2, "Never Extracted"], "times": ["02:00"],
+                         "rerun_scrutiny": True})
+res = {s_["company"]: s_ for s_ in auto_sync.run_all(today=_date(2025, 6, 15))}
+check(res[CO2]["ok"] and company_info.get_data_period(CO2, FY)[1] == _date(2025, 6, 15)
+      and (paths.consolidated_dir(CO2, FY) / "Conso_MasterData.csv").exists()
+      and (paths.analysis_dir(CO2, FY) / "Ledger_Scrutiny_Report.xlsx").exists(),
+      "auto-sync: group synced up to today, consolidated, scrutiny re-run")
+check(not res["Never Extracted"]["ok"] and "once by hand" in res["Never Extracted"]["message"],
+      "auto-sync: company never extracted by hand is reported, not guessed")
+check(auto_sync.last_status(CO2, FY)["ok"], "auto-sync: result saved for the Overview")
+_lk = auto_sync._lock_path(); _lk.write_text("x")
+check(auto_sync.run_all(today=_date(2025, 6, 15)) == [], "auto-sync: never two runs at once")
+_lk.unlink()
+tx.is_running = lambda timeout=5: False
+res2 = auto_sync.run_all(today=_date(2025, 6, 15))
+check(all(not s_["ok"] and "not answering" in s_["message"] for s_ in res2),
+      "auto-sync: Tally closed is reported for every company")
+tx.is_running = lambda timeout=5: True
+check(any(auto_sync.log_dir().glob("auto_sync_*.log")), "auto-sync: log file written")
+# Up to: end of last month / fixed date (start always 1-April)
+check(auto_sync.upto_date({"mode": "last_month_end"}, _date(2025, 6, 15)) == _date(2025, 5, 31)
+      and auto_sync.upto_date({"mode": "fixed", "date": "2025-04-20"}, _date(2025, 6, 15)) == _date(2025, 4, 20)
+      and auto_sync.upto_date({"mode": "today"}, _date(2025, 6, 15)) == _date(2025, 6, 15),
+      "auto-sync: up-to rules (today / end of last month / fixed date)")
+auto_sync.save_settings({"companies": [CO2], "times": ["02:00"], "rerun_scrutiny": False,
+                         "upto": {CO2: {"mode": "last_month_end"}}})
+r3 = auto_sync.run_all(today=_date(2025, 6, 15))[0]
+check(r3["ok"] and company_info.get_data_period(CO2, FY)[1] == _date(2025, 5, 31),
+      "auto-sync: 'end of last month' syncs up to 31-May on 15-Jun")
+auto_sync.save_settings({"companies": [CO2], "times": ["02:00"], "rerun_scrutiny": False,
+                         "upto": {CO2: {"mode": "fixed", "date": "2026-08-31"}}})
+r4 = auto_sync.run_all(today=_date(2025, 6, 15))[0]
+check(r4["ok"] and company_info.get_data_period(CO2, FY)[1] == _date(2026, 3, 31)
+      and "outside" in r4["message"],
+      "auto-sync: fixed date outside the year is clipped to 31-Mar with a warning")
+
 shutil.rmtree(TMP, ignore_errors=True)
 print("ALL PASSED" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

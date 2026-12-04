@@ -274,6 +274,15 @@ at.run()
 ex = [e.message for e in at.exception]
 fails += bool(ex)
 print(f"group concern msme page: {'OK' if not ex else ex}")
+# Auto-sync dialog opens and shows the per-company "Up to" table.
+import auto_sync
+auto_sync.save_settings({"companies": [CO], "times": ["02:00"], "rerun_scrutiny": False,
+                         "upto": {CO: {"mode": "last_month_end"}}})
+at.button(key="btn_auto_sync").click().run()
+fails += bool(at.exception)
+print(f"auto-sync dialog: {'OK' if not at.exception else [e.message for e in at.exception]}")
+auto_sync.settings_path().unlink()
+
 # Part-year data: Report period selector in the top bar; MSME is full-year only.
 at.session_state["nav_page"] = "msme"
 at.run()

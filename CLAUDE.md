@@ -555,6 +555,19 @@ analysis ignores the report period** (all transactions from 1-Apr, thresholds as
 **Scrutiny check `Stock_Not_Updated`** (maintainer's rules 2026-12-03): `ls_runner._load_stock_entries` reads every `extracted/<branch>_Stock.csv`; `LSEngine._stock_not_updated` lists, per branch and Stock-in-Hand ledger, report-period months that have ENDED by the period end with no closing value entered (any day of the month counts; a blank amount doesn't). Only ledgers with a non-zero 1-Apr opening or an entered value in the year; none at all = company keeps no month-wise stock → empty. NB: `run_ls_engine` now really forwards `period`/`fy_start`/`stock_df` (it silently dropped the period before). **43B(h) MSME and Clause 44 are "full year only"** (blocked with a notice unless data runs to 31-Mar;
 Overview marks MSME the same). Dashboards show only extracted months. No period crosses 31-Mar.
 
+**Auto-sync (2026-12):** `auto_sync.py` (root; shipped by updates) is run by Windows Task Scheduler
+(`schtasks`, one daily task per time, named "Audit Lite Auto-sync HHMM", `python\pythonw.exe` = no
+console). Settings `auto_sync.json` beside the data folder (`paths.BASE.parent`): companies, times,
+rerun_scrutiny. Per company an **up-to rule** (`settings.upto[company]`: today / last_month_end / fixed date; start always 1-April; maintainer 2026-12-04) → `target_for` = tax year holding that date (else latest year, date clipped + warning), Tally companies = the saved
+manual selection (`config/tally_companies.json`; now saved for single companies too — refuses to guess
+when missing), `main_xml(upto=min(today, FY end))`, consolidation for groups, optional Ledger Scrutiny;
+result in `config/auto_sync_status.json` (Overview shows it) + `logs/auto_sync_YYYYMMDD.log`; lock
+`.auto_sync.lock` (stale after 3 h) prevents overlapping runs; Tally not answering is recorded per
+company. Needs Tally open on 9400 (only the Tally owning the port is read — verified with two Tallys
+open). UI: sidebar **⏱ Auto-sync from Tally** dialog (Save & schedule / Run now / Remove schedule).
+Auto-starting Tally itself is NOT built (Tally's own "load companies at startup" + a scheduled start
+are the planned phase 2). Tests in `tests/multi_extract_test.py`.
+
 **XML extraction (recommended, 2026-12):** `engines/tally_xml.py` talks to Tally's XML server on the
 SAME port 9400 (`http://localhost:9400`, UTF-16 request; Tally replies UTF-16LE without BOM). Each
 request carries its own TDL (report → line → fields tagged F01..; collections defined inline, names
