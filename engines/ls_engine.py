@@ -145,14 +145,32 @@ SCRUTINY_REMARKS = {
         "remarks": "Expenses such as rent, salary, electricity (EB), interest etc. are normally incurred every month. A month with no entry (blank) or an unusually low amount may indicate an unrecorded expense or a missed provision.",
         "action" : "Verify whether the expense for the blank / low months has been omitted or under-provided. Pass the necessary entry or document the reason."
     },
+    "Stock_Not_Updated": {
+        "title"  : "Closing Stock not updated — months",
+        "remarks": "Month-end closing stock not entered for these months: monthly GP for those months uses the previous value and may be misstated.",
+        "action" : "Obtain the month-wise stock statements and get the closing stock updated in the stock ledgers."
+    },
 }
 
 
 class LSEngine:
     def __init__(self, conso_masterdata_path, conso_ledgerview_path=None, prev_year_path=None,
-                 prev_branch_pairs=None):
+                 prev_branch_pairs=None, period=None, fy_start=None, stock_df=None):
         self.conso_masterdata_path = Path(conso_masterdata_path)
-        self.conso_ledgerview_path = Path(conso_ledgerview_path) if conso_ledgerview_path else None
+        # One path, or a LIST of paths (large data is split over Transactions_1..n).
+        if isinstance(conso_ledgerview_path, (list, tuple)):
+            self.conso_ledgerview_paths = [Path(x) for x in conso_ledgerview_path]
+        else:
+            self.conso_ledgerview_paths = [Path(conso_ledgerview_path)] if conso_ledgerview_path else []
+        self.conso_ledgerview_path = self.conso_ledgerview_paths[0] if self.conso_ledgerview_paths else None
+        # Report period (internal audits): (start_date, end_date) or None = all data.
+        # Openings move to the period start, vouchers are limited to the period, and
+        # the opening-balance check runs only when the period starts on fy_start.
+        self.period = period
+        self.fy_start = fy_start
+        # Month-wise closing stock entered on Stock-in-Hand ledgers (from the
+        # extracted <branch>_Stock.csv): Branch, LedName, StockDate, StockAmount.
+        self.stock_df = stock_df
         self.prev_year_path        = Path(prev_year_path) if prev_year_path else None
         # Group concern: {branch: (prev_year_master_csv, current_year_master_csv)} —
         # when given, the OB check runs BRANCH-WISE (catches offsetting errors that
@@ -166,8 +184,10 @@ class LSEngine:
         if not self.conso_masterdata_path.exists():
             raise FileNotFoundError(f"Missing file: {self.conso_masterdata_path}")
         self.master_df = unify_gstin(pd.read_csv(self.conso_masterdata_path))
-        if self.conso_ledgerview_path and self.conso_ledgerview_path.exists():
-            self.ledgerview_df = pd.read_csv(self.conso_ledgerview_path)
+        _lv = [p_ for p_ in self.conso_ledgerview_paths if p_.exists()]
+        if _lv:
+            self.ledgerview_df = pd.concat((pd.read_csv(p_, low_memory=False) for p_ in _lv),
+                                           ignore_index=True)
         else:
             self.ledgerview_df = None
         if self.prev_year_path and self.prev_year_path.exists():
@@ -182,6 +202,8 @@ class LSEngine:
         df  = self.master_df.copy()
         df['$_PrimaryGroup'] = df['$_PrimaryGroup'].astype(str).str.strip().str.lower()
         txn = self.ledgerview_df
+        if self.period is not None and txn is not None and not txn.empty:
+            df, txn = self._apply_period(df, txn)
         results = {}
 
         # ── Master Data Reports ───────────────────────────────────────────────
@@ -908,7 +930,14 @@ class LSEngine:
                 '$Name': 'Ledger Name', '$_PrimaryGroup': 'Primary Group',
                 '$ClosingBalance': 'PrevYear_Closing', '$OpeningBalance': 'CurrYear_Opening'})
 
-        if self.prev_branch_pairs:
+        if self.stock_df is not None:
+            results["Stock_Not_Updated"] = self._stock_not_updated()
+
+        mid_year = (self.period is not None and self.fy_start is not None
+                    and pd.Timestamp(self.period[0]) > pd.Timestamp(self.fy_start))
+        if mid_year:
+            pass   # opening is as at the period start, not 1-Apr: PY comparison n/a
+        elif self.prev_branch_pairs:
             # Group concern: check EACH branch against its own previous year —
             # offsetting errors across branches can't hide.
             frames = []
@@ -947,9 +976,105 @@ class LSEngine:
         return results
 
 
+    def _stock_not_updated(self):
+        """Months (within the report period, ended by its last date) for which a
+        maintained Stock-in-Hand ledger has no closing value entered (maintainer's
+        rules, 2026-12): a value dated ANY day of the month counts; a blank amount
+        does not; a ledger is "maintained" when it has a non-zero opening or at least
+        one entered value in the year; companies with no month-wise stock at all
+        report nothing."""
+        cols = ['Branch', 'Stock Ledger', 'Months Not Updated', 'No. of Months',
+                'Last Updated On', 'Last Value']
+        s = self.stock_df.copy()
+        if s.empty:
+            return pd.DataFrame(columns=cols)
+        s['StockDate'] = pd.to_datetime(s['StockDate'], errors='coerce')
+        s['StockAmount'] = pd.to_numeric(s['StockAmount'], errors='coerce')
+        s['LedName'] = s['LedName'].astype(str).str.strip()
+        s['Branch'] = s['Branch'].fillna('').astype(str) if 'Branch' in s.columns else ''
+        entered = s[s['StockDate'].notna() & s['StockAmount'].notna()]
+        fy_start = pd.Timestamp(self.fy_start) if self.fy_start is not None else \
+            entered['StockDate'].min()
+        fy_end = fy_start + pd.DateOffset(years=1) - pd.Timedelta(days=1)
+        if self.period is not None:
+            p_start, p_end = pd.Timestamp(self.period[0]), pd.Timestamp(self.period[1])
+        else:
+            p_start, p_end = fy_start, entered['StockDate'].max() if len(entered) else fy_end
+        months = [m for m in pd.period_range(p_start, p_end, freq='M')
+                  if m.to_timestamp(how='end').normalize() <= p_end]
+
+        # Stock ledgers + FY opening from the master (original 1-Apr opening).
+        m = self.master_df.copy()
+        m = m[m['$_PrimaryGroup'].astype(str).str.strip().str.lower() == 'stock-in-hand']
+        m['Branch'] = m['Branch'].fillna('').astype(str) if 'Branch' in m.columns else ''
+        m['$Name'] = m['$Name'].astype(str).str.strip()
+        m['_op'] = pd.to_numeric(m['$OpeningBalance'], errors='coerce').fillna(0)
+        if 'Branch' not in self.master_df.columns:   # single company: one stock file
+            entered = entered.assign(Branch='')
+
+        in_year = entered[(entered['StockDate'] >= fy_start) & (entered['StockDate'] <= fy_end)]
+        if in_year.empty:
+            return pd.DataFrame(columns=cols)      # no month-wise stock kept at all
+        rows = []
+        for _, r in m.iterrows():
+            e = entered[(entered['Branch'] == r['Branch']) & (entered['LedName'] == r['$Name'])]
+            ey = e[(e['StockDate'] >= fy_start) & (e['StockDate'] <= fy_end)]
+            if r['_op'] == 0 and ey.empty:
+                continue                           # not maintained: skip
+            done = set(ey['StockDate'].dt.to_period('M'))
+            missing = [mm for mm in months if mm not in done]
+            if not missing:
+                continue
+            last = e[e['StockDate'] <= p_end].sort_values('StockDate')
+            if len(last):
+                lu, lv = last['StockDate'].iloc[-1].strftime('%d-%b-%Y'), -last['StockAmount'].iloc[-1]
+            else:
+                lu, lv = '(opening)', -r['_op']
+            rows.append({'Branch': r['Branch'], 'Stock Ledger': r['$Name'],
+                         'Months Not Updated': ', '.join(mm.strftime('%b-%y') for mm in missing),
+                         'No. of Months': len(missing), 'Last Updated On': lu,
+                         'Last Value': round(float(lv), 2) + 0.0})   # no -0.00
+        out = pd.DataFrame(rows, columns=cols)
+        return out.sort_values(['No. of Months', 'Branch', 'Stock Ledger'],
+                               ascending=[False, True, True]).reset_index(drop=True)
+
+    def _apply_period(self, df, txn):
+        """Report period: opening = 1-Apr opening + movements before the period
+        start; closing = opening + movements to the period end (kept from the
+        master when the period runs to the end of the data, so ledgers Tally
+        computes - stock, P&L A/c - stay right); vouchers limited to the period."""
+        start = pd.Timestamp(self.period[0])
+        end = pd.Timestamp(self.period[1])
+        t = txn.copy()
+        from engines.extract_engine import normalize_txn_columns
+        t = normalize_txn_columns(t)
+        dts = pd.to_datetime(t['$Date'], errors='coerce')
+        amt = pd.to_numeric(t['$Amount'], errors='coerce').fillna(0)
+        keys = ['Branch', '$Particulars'] if ('Branch' in t.columns and 'Branch' in df.columns) \
+            else ['$Particulars']
+        t['_amt'] = amt
+        t['$Particulars'] = t['$Particulars'].astype(str).str.strip()
+        before = t[dts < start].groupby(keys)['_amt'].sum()
+        upto = t[dts <= end].groupby(keys)['_amt'].sum()
+        d = df.copy()
+        mkeys = (['Branch', '$Name'] if keys[0] == 'Branch' else ['$Name'])
+        idx = pd.MultiIndex.from_frame(d[mkeys].astype(str).apply(lambda s: s.str.strip())) \
+            if len(mkeys) > 1 else d['$Name'].astype(str).str.strip()
+        op = pd.to_numeric(d['$OpeningBalance'], errors='coerce').fillna(0)
+        mv_before = pd.Series(before.reindex(idx).fillna(0).to_numpy(), index=d.index)
+        mv_upto = pd.Series(upto.reindex(idx).fillna(0).to_numpy(), index=d.index)
+        d['$OpeningBalance'] = (op + mv_before).round(2)
+        if end < dts.max():
+            stock = d['$_PrimaryGroup'] == 'stock-in-hand'
+            d.loc[~stock, '$ClosingBalance'] = (op + mv_upto)[~stock].round(2)
+        t = t[(dts >= start) & (dts <= end)].drop(columns='_amt')
+        return d, t
+
+
 def run_ls_engine(conso_masterdata_path, conso_ledgerview_path=None, prev_year_path=None,
-                  prev_branch_pairs=None):
+                  prev_branch_pairs=None, period=None, fy_start=None, stock_df=None):
     engine = LSEngine(conso_masterdata_path, conso_ledgerview_path, prev_year_path,
-                      prev_branch_pairs=prev_branch_pairs)
+                      prev_branch_pairs=prev_branch_pairs, period=period,
+                      fy_start=fy_start, stock_df=stock_df)
     engine.load_inputs()
     return engine.run_scrutiny()

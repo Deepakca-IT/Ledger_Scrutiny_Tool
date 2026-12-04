@@ -424,6 +424,28 @@ only openpyxl ships now).
 - `clause44_engine.py` — Form 3CD Clause 44 GST expenditure break-up.
 - `company_info.py` — per-year config getters/setters (now take `fy`).
 - `overview_engine.py` — Overview page status (read-only; no UI).
+- `dashboard_engine.py` — **Dashboards (phase 1, 2026-12)**, page id `dashboards` (sidebar group
+  INSIGHTS): At a glance / Sales / Expenses / Monthly P&L from consolidated `Transactions_*.csv` +
+  `Conso_MasterData.csv` of the year and the previous year (comparison). Tally signs kept: credit +,
+  debit − ; month-end balances = master opening + cumulative movements (ties to master closing).
+  Classification by `$Led_BaseGroup`: Sales = Sales Accounts only (maintainer's choice); Purchases,
+  Direct/Indirect Expenses, Other income = Direct+Indirect Income. Charts via Altair (already in the
+  env → no new package). **Month-wise stock:** clients enter month-end closing values on the
+  Stock-in-Hand ledger (Ledger → Closing Balance by date = `LedgerClosingValues` list). Verified on live
+  Tally 2026-12-01 (16-company group, matches Tally). LS_V5 `Stock_Closing` / `Stock_Closing_Multi`;
+  `extract_engine._pull_stock/_save_stock` write `extracted/<branch>_Stock.csv` (Stock-in-Hand
+  ledgers only by master primary group; blank amount = nil; skipped silently with LS_V4) from both
+  `main()` and `main_multi()`; `dashboard_engine.load_stock(company, fy, branch)` → month-end values
+  (−amount; per ledger the latest entry ≤ month end, i.e. carried forward like Tally). Without it, GP/NP are
+  "before stock adjustment". **Maintainer's stock rules (2026-12-03):** until the first entered value a
+  stock ledger holds its OPENING (from that branch's `_MasterData.csv`, dated 31-Mar, entered values win);
+  a date entered with a BLANK amount = not entered → previous value carries (XML sends blank via
+  `$$IsEmpty`, extraction keeps NaN, `load_stock` skips NaN). **P&L layout = Tally's:** Direct
+  expenses/incomes + stock + custom gross-profit groups above GP; indirect incomes/expenses + other
+  custom P&L groups below. `custom_groups(master)` = primary groups with `$Nature_Led == PL` outside
+  Tally's standard ones (e.g. "Goods Branch Transferred A/c.", GP=1 → trading), each ONE net line
+  (credit +; they cancel across branches, matter per branch). Tally names are "Direct Incomes"/
+  "Indirect Incomes" (plural). Verified: Apr-26 group P&L identical to Tally on every line. Taxes section dropped by the maintainer; cash receipts/payments trend kept.
 - `fs_*.py` + `fs_ui.py` — NCE Financials (see that section).
 - `version.txt`, `changelog.txt` — release version and notes.
 - `engines/` — Tally extraction & consolidation + ledger-scrutiny engine (all take `fy`).
@@ -500,7 +522,7 @@ needs it. Split work accordingly:
 **Layer 1 — compile/import check (any time, no Tally).** After every edit:
 ```
 cd "D:\Dev\Ledger_Scrutiny_Tool"
-python\python.exe -m py_compile streamlit_app.py paths.py migrate.py overview_engine.py tds_engine.py tds_rules_engine.py gst_engine.py viewer_engine.py msme_engine.py clause44_engine.py company_info.py fs_engine.py fs_ui.py engines\*.py
+python\python.exe -m py_compile streamlit_app.py paths.py migrate.py overview_engine.py dashboard_engine.py tds_engine.py tds_rules_engine.py gst_engine.py viewer_engine.py msme_engine.py clause44_engine.py company_info.py fs_engine.py fs_ui.py engines\*.py
 ```
 
 **Layer 2 — run engines offline against real sample data (no Tally).**
@@ -516,6 +538,42 @@ Scrutiny checks live in `engines/ls_engine.py` (`LSEngine.run_scrutiny`); each `
 becomes a sheet, with title/remarks/action in the `SCRUTINY_REMARKS` dict. Newest check:
 `Recurring_Monthly_Expenses` — keyword-detected monthly expenses (rent/EB/salary/interest…)
 shown as a month-wise (Apr→Mar) amount grid with blank/low months flagged.
+
+**Part-year data + Report period (internal audits, 2026-12; maintainer's rules):** extraction is
+ALWAYS from 1-Apr to a "Data up to" date (XML `main_xml(..., upto=)`; ledger closing as at that date)
+→ `company_info.save_data_period` (`config/data_period.json`; ODBC runs delete it = full year assumed).
+The top bar (`_render_period_bar`, every page) shows "Data: … · Reports: …" and a **Report period**
+(from/to month, `config/report_period.json`, default = all extracted months = option A, clipped to the
+data). `company_info.get_data_period/is_full_year/data_months/get_report_period`. **Ledger Scrutiny**
+follows the report period (`LSEngine(period=, fy_start=)._apply_period`): opening = 1-Apr opening +
+movements before the period start (maintainer: opening as at period start), closing recomputed to the
+period end (master closing kept when the period runs to the data end, so stock / P&L A/c stay right),
+vouchers limited to the period; **Opening_Balance_Mismatch is skipped** when the period starts after
+1-Apr. `ls_runner` now reads ALL `Transactions_*.csv` parts (it read only the first) and writes
+`analysis/scrutiny_period.json`; the page warns when the period changed since the last run. **TDS
+analysis ignores the report period** (all transactions from 1-Apr, thresholds as before).
+**Scrutiny check `Stock_Not_Updated`** (maintainer's rules 2026-12-03): `ls_runner._load_stock_entries` reads every `extracted/<branch>_Stock.csv`; `LSEngine._stock_not_updated` lists, per branch and Stock-in-Hand ledger, report-period months that have ENDED by the period end with no closing value entered (any day of the month counts; a blank amount doesn't). Only ledgers with a non-zero 1-Apr opening or an entered value in the year; none at all = company keeps no month-wise stock → empty. NB: `run_ls_engine` now really forwards `period`/`fy_start`/`stock_df` (it silently dropped the period before). **43B(h) MSME and Clause 44 are "full year only"** (blocked with a notice unless data runs to 31-Mar;
+Overview marks MSME the same). Dashboards show only extracted months. No period crosses 31-Mar.
+
+**XML extraction (recommended, 2026-12):** `engines/tally_xml.py` talks to Tally's XML server on the
+SAME port 9400 (`http://localhost:9400`, UTF-16 request; Tally replies UTF-16LE without BOM). Each
+request carries its own TDL (report → line → fields tagged F01..; collections defined inline, names
+`LSX*`), `SVCURRENTCOMPANY` (company must be open, not necessarily active) and `SVFROMDATE/SVTODATE`,
+so **no TDL file in Tally and Tally's period is ignored**. `extract_engine.main_xml(company, fy,
+companies, concern_type, replace_existing, progress)` reads voucher lines ONE MONTH per request (fixes
+ODBC out-of-memory on big companies: ODBC builds the whole table in Tally RAM first), plus ledger
+master (FY dates → FY opening/closing), group master and month-wise stock, then reuses
+`_finish_extract`/`_save_stock`; Single → consolidated/Transactions_1.csv like `main()`, Group → one
+branch per company like `main_multi()`. Live-verified 01-12-2026: 1,053/1,053 lines identical to ODBC
+in all 14 columns; group/stock identical; ledger opening+year movements = closing (393/395, the two
+being the stock ledger and P&L A/c); 53,100-line company-year in 32 s. Gotchas: a ledger line has no
+date (use `$().Date`); `$$IsDebit`/`$$NumValue` only work on a COMPUTED copy of an amount; GSTIN needs
+`$_PartyGSTIN` (plain `$PartyGSTIN` misses GST-registration-details GSTINs). Extract page: "Tally XML
+(recommended)" vs "ODBC (older)" radio (`extract_method`). Group-concern company pickers (XML and ODBC) pre-tick via
+`company_info.default_company_selection`: the last extraction's ticked companies
+(`config/tally_companies.json`, saved after a successful run) when they are still open, else every
+company whose name lacks the word "group" (no safe group flag exists); the unticked ones stay listed. Tests: fake XML Tally in
+`tests/multi_extract_test.py`.
 
 **Multi-company extract (group concern, 2026-11):** `tally_tdl/LS_V5.tdl` = LS_V4 (`DB_Mini`,
 `DB_Lite`) + `LS_Companies`/`DB_Mini_Multi`/`Ledger_Multi`/`Groups_Multi` (`Collection : X_Each :

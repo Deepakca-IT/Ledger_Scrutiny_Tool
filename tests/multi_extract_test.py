@@ -42,7 +42,16 @@ def led_rows(prefix):
             [f"{prefix} Bank", "Bank Accounts", "Bank Accounts", 20000.0, 25000.0, 20000.0, "", ""],
             [f"{prefix} Supplier", "Sundry Creditors", "Sundry Creditors", 0.0, 11800.0, 0.0,
              "33ABCDE1234F1Z5", ""],
-            [f"{prefix} Purchases", "Purchase Accounts", "Purchase Accounts", 0.0, -11800.0, 0.0, "", ""]]
+            [f"{prefix} Purchases", "Purchase Accounts", "Purchase Accounts", 0.0, -11800.0, 0.0, "", ""],
+            [f"{prefix} Closing Stock", "Stock-in-Hand", "Stock-in-Hand", -1000.0, -1000.0, 0.0, "", ""]]
+
+
+def stock_rows(prefix):
+    """Date-wise closing values: a stock ledger (one entry blank) and a
+    non-stock ledger that extraction must drop."""
+    return [[f"{prefix} Closing Stock", "Stock-in-Hand", "2025-04-30", -1500.0],
+            [f"{prefix} Closing Stock", "Stock-in-Hand", "2025-05-31", None],
+            [f"{prefix} Rent", "Indirect Expenses", "2025-04-30", -99.0]]
 
 
 GRP = [["Indirect Expenses", 1, 0], ["Bank Accounts", 0, 0], ["Sundry Creditors", 0, 0],
@@ -66,6 +75,11 @@ def fake_read_sql(sql, cnxn):
     if "FROM Ledger_Multi" in s:
         return pd.DataFrame([[c] + r for c, p in DATA.items() for r in led_rows(p)],
                             columns=list("abcdefghi"))
+    if "FROM Stock_Closing_Multi" in s:
+        return pd.DataFrame([[c] + r for c, p in DATA.items() for r in stock_rows(p)],
+                            columns=list("abcde"))
+    if "FROM Stock_Closing" in s:
+        return pd.DataFrame(stock_rows(DATA[ACTIVE]), columns=list("abcd"))
     if "FROM Groups_Multi" in s:
         return pd.DataFrame([[c] + r for c in DATA for r in GRP], columns=list("abcd"))
     if re.search(r"FROM DB_Mini\b", s):
@@ -120,7 +134,8 @@ one_t = pd.read_csv(xd / "SingleRun_Transactions.csv")
 one_m = pd.read_csv(xd / "SingleRun_MasterData.csv")
 check(multi_t.equals(one_t), "transactions identical to a one-branch run")
 check(multi_m.equals(one_m), "ledger master identical to a one-branch run")
-for f in ("SingleRun_Transactions.csv", "SingleRun_MasterData.csv"):
+check((xd / "SingleRun_Stock.csv").exists(), "one-branch run also saves month-wise stock")
+for f in ("SingleRun_Transactions.csv", "SingleRun_MasterData.csv", "SingleRun_Stock.csv"):
     (xd / f).unlink()
 
 # 4. Consolidation keeps the full branch names and ignores the previous year
@@ -130,7 +145,20 @@ ct = pd.concat(pd.read_csv(p) for p in cd.glob("Transactions_*.csv"))
 cm = pd.read_csv(cd / "Conso_MasterData.csv")
 want = {A, B}
 check(set(ct["Branch"]) == want, f"consolidated branches = {sorted(set(ct['Branch']))}")
-check(set(cm["Branch"]) == want and len(cm) == 8, "consolidated master: 2 branches, no previous year")
+check(set(cm["Branch"]) == want and len(cm) == 10, "consolidated master: 2 branches, no previous year")
+
+# 4b. Month-wise stock: one file per branch, stock ledgers only, blank = nil
+for co in (A, B):
+    sf = xd / f"{ee.branch_file_stem(co)}_Stock.csv"
+    s = pd.read_csv(sf) if sf.exists() else pd.DataFrame()
+    check(len(s) == 2 and set(s["LedName"]) == {f"{DATA[co]} Closing Stock"}
+          and s["StockAmount"].iloc[0] == -1500.0 and pd.isna(s["StockAmount"].iloc[1]),
+          f"stock file for {DATA[co]} (blank amount kept blank)")
+import dashboard_engine as de  # noqa: E402
+stk = de.load_stock(CO, FY)
+stk_a = de.load_stock(CO, FY, A)
+check(stk.get("2025-04") == 3000 and stk.get("2025-05") == 3000 and stk_a.get("2025-04") == 1500,
+      "dashboard stock: all branches 3000 in Apr, blank May carries Apr, branch A alone 1500")
 check(ce.get_branch_name("HO_Mumbai_MasterData.csv") == "HO Mumbai", "multi-word branch name kept")
 
 # 5. MSME next-year verification, all branches at once
@@ -148,6 +176,76 @@ vt = msme_engine.load_verify_txn(CO, FY)
 check(set(vt["Branch"]) == {A, B} and len(vt) == 2, "MSME verify files read back with branch names")
 r = ee.extract_msme_verify_multi(CO, FY, [A, G])
 check(any("same vouchers" in w for w in r["warnings"]), "MSME verify: group company warning")
+
+# 6. XML extraction (recommended path) against a fake Tally XML server
+import re as _re  # noqa: E402
+from engines import tally_xml as tx  # noqa: E402
+
+
+def _tag_rows(rows):
+    """Tally's reply: F01.. tags, debit amounts as '(-)1,234.00', UTF-16 text."""
+    out = ["<ENVELOPE>"]
+    for r in rows:
+        out.append("".join(f"<F{i:02d}>{tx._x(v)}</F{i:02d}>" for i, v in enumerate(r, start=1)))
+    return "".join(out) + "</ENVELOPE>"
+
+
+def _amt(v):
+    return f"(-){abs(v):,.2f}" if v < 0 else f"{v:,.2f}"
+
+
+def fake_post(xml, timeout=0):
+    co = html_unescape(_re.search(r"<SVCURRENTCOMPANY>(.*?)</SVCURRENTCOMPANY>", xml).group(1)) \
+        if "<SVCURRENTCOMPANY>" in xml else None
+    p = DATA.get(co)
+    if 'NAME="LSXCos"' in xml:
+        return _tag_rows([[c] for c in DATA])
+    if 'NAME="LSXLines"' in xml:
+        d_from = _re.search(r"<SVFROMDATE>(.*?)</SVFROMDATE>", xml).group(1)
+        rows = []
+        for r in txn_rows(p):
+            d = datetime.strptime(r[3], "%Y-%m-%d")
+            if d.strftime("%b-%Y") == datetime.strptime(d_from, "%d-%b-%Y").strftime("%b-%Y"):
+                rows.append([r[0], r[1], r[2], f"{d.day}-{d:%b-%y}", r[4], r[5], r[6],
+                             _amt(r[7])] + r[8:])
+        return _tag_rows(rows)
+    if 'NAME="LSXLed"' in xml:
+        return _tag_rows([[r[0], r[1], r[2], _amt(r[3]), _amt(r[4]), _amt(r[5]), r[6], r[7]]
+                          for r in led_rows(p)])
+    if 'NAME="LSXGrp"' in xml:
+        return _tag_rows([[g, "Yes" if a_ else "No", "Yes" if b_ else "No"] for g, a_, b_ in GRP])
+    if 'NAME="LSXStk"' in xml:
+        return _tag_rows([[r[0], r[1], f"{datetime.strptime(r[2], '%Y-%m-%d'):%d-%b-%y}",
+                           "" if r[3] is None else _amt(r[3])] for r in stock_rows(p)])
+    raise AssertionError("unexpected XML request")
+
+
+from datetime import datetime  # noqa: E402
+from html import unescape as html_unescape  # noqa: E402
+tx.post = fake_post
+tx.is_running = lambda timeout=5: True
+check(tx.list_companies() == list(DATA), "XML: company list parsed")
+CO2 = "Test Group XML"
+paths.ensure_year(CO2, FY)
+r = ee.main_xml(CO2, FY, [A, B], "Group Concern")
+xd2 = paths.extracted_dir(CO2, FY)
+xa = pd.read_csv(xd2 / f"{ee.branch_file_stem(A)}_Transactions.csv")
+oa = pd.read_csv(xd / f"{ee.branch_file_stem(A)}_Transactions.csv")
+check([b[2] for b in r["branches"]] == [4, 4] and not r["warnings"], "XML: two branches, 4 lines each")
+check(xa.drop(columns=["$VoucherId"]).equals(oa.drop(columns=["$VoucherId"]))
+      and xa["$Amount"].tolist() == oa["$Amount"].tolist(),
+      "XML: branch file identical to the ODBC one (signs, dates, columns)")
+xm = pd.read_csv(xd2 / f"{ee.branch_file_stem(A)}_MasterData.csv")
+om = pd.read_csv(xd / f"{ee.branch_file_stem(A)}_MasterData.csv")
+check(xm.equals(om), "XML: ledger master identical to the ODBC one")
+xs = pd.read_csv(xd2 / f"{ee.branch_file_stem(A)}_Stock.csv")
+check(xs["StockAmount"].iloc[0] == -1500.0 and pd.isna(xs["StockAmount"].iloc[1]),
+      "XML: month-wise stock saved (blank amount kept blank)")
+r1 = ee.main_xml("Test Single XML", FY, [B], "Single Company")
+paths.ensure_year("Test Single XML", FY)
+check((paths.consolidated_dir("Test Single XML", FY) / "Transactions_1.csv").exists()
+      and (paths.consolidated_dir("Test Single XML", FY) / "Conso_MasterData.csv").exists(),
+      "XML: single company written straight to consolidated")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("ALL PASSED" if ok else "SOME FAILED")

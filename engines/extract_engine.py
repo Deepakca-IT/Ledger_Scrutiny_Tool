@@ -574,12 +574,16 @@ def main(company_name: str, fy: str, branch_name: str, concern_type: str = "Sing
     groups_df['$IsRevenue'] = pd.to_numeric(groups_df['$IsRevenue'], errors='coerce').fillna(0)
     groups_df['$AffectsGrossProfit'] = pd.to_numeric(groups_df['$AffectsGrossProfit'], errors='coerce').fillna(0)
     groups_df = groups_df.drop_duplicates(subset=['$_PrimaryGroup'])
+    stock_raw = _pull_stock(cnxn, "Stock_Closing", with_company=False)
     cnxn.close()
 
     df_transactions, ledger_full_df = _finish_extract(df_transactions, ledger_full_df, groups_df)
 
     df_transactions.to_csv(transactions_file, index=False)
     ledger_full_df.to_csv(master_data_file, index=False)
+    _save_stock(stock_raw, ledger_full_df,
+                os.path.join(master_out_dir, f"{branch_name}_Stock.csv"))
+    _clear_data_period(company_name, fy)
 
     if concern_type == "Single Company":
         _save_single_company_extras(df_transactions, ledger_full_df, txn_out_dir)
@@ -679,6 +683,55 @@ def _save_single_company_extras(df_transactions, ledger_full_df, txn_out_dir):
         print(f"⚠️ Post-extract save failed: {e}")
 
 
+def _clear_data_period(company_name, fy):
+    """ODBC follows Tally's own period, so a part-year record from an earlier
+    XML run would be wrong; the full tax year is then assumed."""
+    p = paths.config_path(company_name, fy, "data_period.json")
+    if p.exists():
+        p.unlink()
+
+
+# ── Month-wise closing stock (entered on stock ledgers, LS_V5.tdl) ───────────
+STOCK_COLS = ['LedName', 'LedParent', 'StockDate', 'StockAmount']
+
+
+def _pull_stock(cnxn, table, with_company):
+    """Raw date-wise closing values of every ledger, or None when the loaded TDL
+    has no stock table (e.g. LS_V4) - extraction then simply skips stock."""
+    cols = (['_Co'] if with_company else []) + STOCK_COLS
+    sel = ("$CompanyName, " if with_company else "") + ", ".join("$" + c for c in STOCK_COLS)
+    try:
+        df = pd.read_sql(f"SELECT {sel} FROM {table}", cnxn)
+    except Exception as e:
+        print(f"⚠️ Month-wise stock not read ({table}): {e}")
+        return None
+    df = clean_df(df)
+    df.columns = cols
+    if with_company:
+        df['_Co'] = df['_Co'].astype(str).str.strip()
+    return df
+
+
+def _save_stock(raw, ledger_master, out_file):
+    """Keep only Stock-in-Hand ledgers (by the ledger master's primary group);
+    a dated entry without an amount stays blank (= not entered). Writes nothing when there is
+    no month-wise stock, and removes a stale file in that case."""
+    if os.path.exists(out_file):
+        os.remove(out_file)
+    if raw is None or raw.empty or ledger_master is None or ledger_master.empty:
+        return 0
+    names = set(ledger_master.loc[ledger_master['$_PrimaryGroup'].astype(str).str.strip()
+                                  == 'Stock-in-Hand', '$Name'].astype(str).str.strip())
+    s = raw[raw['LedName'].astype(str).str.strip().isin(names)].copy()
+    if s.empty:
+        return 0
+    # Blank amount = not entered (kept blank; the dashboards carry the previous value).
+    s['StockAmount'] = pd.to_numeric(s['StockAmount'], errors='coerce')
+    s[STOCK_COLS].to_csv(out_file, index=False)
+    print(f"✅ Month-wise stock: {len(s)} dated value(s) -> {os.path.basename(out_file)}")
+    return len(s)
+
+
 # ── Multi-company extraction (group concern, LS_V5.tdl) ───────────────────────
 _BAD_FILE_CHARS_RE = re.compile(r'[\/:*?"<>|]')
 
@@ -754,6 +807,7 @@ def main_multi(company_name: str, fy: str, companies, replace_existing: bool = T
         print("Fetching group masters...")
         all_grp = _pull("SELECT $CompanyName, $PrimaryGroup, $IsRevenue, $AffectsGP FROM Groups_Multi",
                         ['_Co', '$_PrimaryGroup', '$IsRevenue', '$AffectsGrossProfit'])
+        all_stock = _pull_stock(cnxn, "Stock_Closing_Multi", with_company=True)
     finally:
         cnxn.close()
     print(f"--- {time.time() - t0:.2f}s for the multi-company pull ---")
@@ -777,6 +831,9 @@ def main_multi(company_name: str, fy: str, companies, replace_existing: bool = T
         txn, led = _finish_extract(txn, led, grp)
         txn.to_csv(out_dir / f"{stem}_Transactions.csv", index=False)
         led.to_csv(out_dir / f"{stem}_MasterData.csv", index=False)
+        _save_stock(None if all_stock is None else
+                    all_stock[all_stock['_Co'] == co].drop(columns='_Co'),
+                    led, str(out_dir / f"{stem}_Stock.csv"))
         done.append((co, stem, len(txn), len(led)))
         # Voucher IDs restart in every company, so compare whole lines.
         vch_sets[co] = set(zip(txn['$VoucherId'].astype(str), txn['$Date'].astype(str),
@@ -792,15 +849,17 @@ def main_multi(company_name: str, fy: str, companies, replace_existing: bool = T
 
     if replace_existing and done:
         keep = {s.lower() for _, s, _, _ in done}
-        for f in list(out_dir.glob("*_Transactions.csv")) + list(out_dir.glob("*_MasterData.csv")):
+        for f in (list(out_dir.glob("*_Transactions.csv")) + list(out_dir.glob("*_MasterData.csv"))
+                  + list(out_dir.glob("*_Stock.csv"))):
             if f.name.startswith("PrevYear_"):
                 continue
-            stem = f.name.rsplit("_Transactions.csv", 1)[0] if f.name.endswith("_Transactions.csv") \
-                else f.name.rsplit("_MasterData.csv", 1)[0]
+            stem = next(f.name[:-len(sfx)] for sfx in ("_Transactions.csv", "_MasterData.csv",
+                                                       "_Stock.csv") if f.name.endswith(sfx))
             if stem.lower() not in keep:
                 f.unlink()
                 print(f"Removed old branch file {f.name}")
 
+    _clear_data_period(company_name, fy)
     print("✅ Multi-company extraction completed!")
     return {"seconds": round(time.time() - t0, 1), "branches": done, "warnings": warnings_}
 
@@ -872,3 +931,110 @@ def extract_msme_verify_multi(company_name: str, fy: str, companies, replace_exi
                 f.unlink()
                 print(f"Removed old verification file {f.name}")
     return {"branches": done, "warnings": warnings_}
+
+
+# ── XML extraction (recommended; any TDL or none, any Tally period) ──────────
+def main_xml(company_name: str, fy: str, companies, concern_type: str = "Group Concern",
+             replace_existing: bool = True, progress=None, days=None, upto=None):
+    """STEP 1 over Tally's XML server, one month per request, so even very large
+    companies never run Tally out of memory. Each ticked Tally company is read
+    for the whole tax year chosen in the app (Tally's own period is ignored).
+
+    upto: last date to extract (internal audits: 1-Apr .. audit date); default the
+    year end. Ledger closing balances are then as at that date.
+    Single Company: exactly one company; files as main() writes them
+      (consolidated/Transactions_1.csv + extras, extracted/<name>_MasterData.csv).
+    Group Concern: one branch per company, as main_multi() writes them.
+    progress(text, fraction) is called as batches finish (for a progress bar).
+    Returns {"seconds", "branches": [(company, stem, txn_rows, ledgers)], "warnings"}."""
+    from engines import tally_xml as tx
+    if not company_name:
+        raise ValueError("Company name is required")
+    companies = [str(c).strip() for c in (companies or []) if str(c).strip()]
+    if not companies:
+        raise ValueError("Choose at least one Tally company")
+    single = concern_type == "Single Company"
+    if single and len(companies) != 1:
+        raise ValueError("A single company is extracted from exactly one Tally company")
+    if not tx.is_running():
+        raise RuntimeError("Tally is not answering on port 9400. Open Tally and check "
+                           "F1 > Settings > Connectivity (Client/Server: Both, port 9400).")
+    stems = ([company_name.strip().replace(" ", "_")] if single
+             else [branch_file_stem(c) for c in companies])
+    if len(set(s.lower() for s in stems)) != len(stems):
+        raise ValueError("Two ticked companies give the same branch file name")
+
+    t0 = time.time()
+    d_from, d_to = tx.fy_dates(fy)
+    if upto is not None:
+        if not (d_from <= upto <= d_to):
+            raise ValueError(f"'Data up to' must be within the tax year ({d_from:%d-%b-%Y} "
+                             f"to {d_to:%d-%b-%Y})")
+        d_to = upto
+    batches = list(tx.months(d_from, d_to, days))
+    steps = len(companies) * (len(batches) + 1)
+    done_steps = 0
+
+    def tick(text):
+        nonlocal done_steps
+        done_steps += 1
+        if progress:
+            progress(text, min(done_steps / steps, 1.0))
+        print(text)
+
+    out_dir = paths.extracted_dir(company_name, fy)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    warnings_, done, vch_sets = [], [], {}
+    for co, stem in zip(companies, stems):
+        parts = []
+        for b_from, b_to in batches:
+            parts.append(tx.voucher_lines(co, b_from, b_to))
+            tick(f"{co}: {b_from:%b-%Y} — {len(parts[-1]):,} lines")
+        txn = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=tx.TXN_COLS)
+        led = tx.ledger_master(co, d_from, d_to)
+        grp = tx.groups_master(co).drop_duplicates(subset=['$_PrimaryGroup'])
+        stock = tx.stock_closing(co)
+        tick(f"{co}: masters — {len(led):,} ledgers")
+        if txn.empty and led.empty:
+            warnings_.append(f"'{co}' returned no data — is it open in Tally?")
+            continue
+        txn = normalize_txn_columns(clean_df(txn))
+        led = clean_df(led)
+        led.insert(7, '$Nature_Led', '')
+        txn, led = _finish_extract(txn, led, grp)
+        if single:
+            cons = paths.consolidated_dir(company_name, fy)
+            cons.mkdir(parents=True, exist_ok=True)
+            txn.to_csv(cons / "Transactions_1.csv", index=False)
+            led.to_csv(out_dir / f"{stem}_MasterData.csv", index=False)
+            _save_single_company_extras(txn, led, str(cons))
+        else:
+            txn.to_csv(out_dir / f"{stem}_Transactions.csv", index=False)
+            led.to_csv(out_dir / f"{stem}_MasterData.csv", index=False)
+        _save_stock(stock, led, str(out_dir / f"{stem}_Stock.csv"))
+        done.append((co, stem, len(txn), len(led)))
+        vch_sets[co] = set(zip(txn['$VoucherId'].astype(str), txn['$Date'].astype(str),
+                               txn['$Particulars'].astype(str), txn['$Amount'].astype(str)))
+
+    names = list(vch_sets)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if vch_sets[a] and vch_sets[a] == vch_sets[b]:
+                warnings_.append(f"'{a}' and '{b}' have exactly the same vouchers — one of them "
+                                 "is probably a group company. Untick it and extract again.")
+    if replace_existing and done and not single:
+        keep = {s.lower() for _, s, _, _ in done}
+        for f in (list(out_dir.glob("*_Transactions.csv")) + list(out_dir.glob("*_MasterData.csv"))
+                  + list(out_dir.glob("*_Stock.csv"))):
+            if f.name.startswith("PrevYear_"):
+                continue
+            stem = next(f.name[:-len(sfx)] for sfx in ("_Transactions.csv", "_MasterData.csv",
+                                                       "_Stock.csv") if f.name.endswith(sfx))
+            if stem.lower() not in keep:
+                f.unlink()
+                print(f"Removed old branch file {f.name}")
+    if done:
+        import company_info
+        company_info.save_data_period(company_name, fy, d_from, d_to)
+    print("✅ XML extraction completed!")
+    return {"seconds": round(time.time() - t0, 1), "branches": done, "warnings": warnings_}

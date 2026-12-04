@@ -4,7 +4,20 @@ import paths
 from engines.ls_engine import run_ls_engine, SCRUTINY_REMARKS
 
 
-def run_ls_for_company(company_name: str, fy: str, prev_year_path: str = None):
+def _load_stock_entries(extracted_dir):
+    """Month-wise closing stock entered on ledgers, every branch:
+    Branch (consolidated name), LedName, StockDate, StockAmount. None when the
+    extraction saved no stock (then the check is left out of the report)."""
+    files = sorted(Path(extracted_dir).glob("*_Stock.csv")) if Path(extracted_dir).exists() else []
+    frames = []
+    for f in files:
+        x = pd.read_csv(f)
+        x["Branch"] = f.name[:-len("_Stock.csv")].replace("_", " ")
+        frames.append(x)
+    return pd.concat(frames, ignore_index=True) if frames else None
+
+
+def run_ls_for_company(company_name: str, fy: str, prev_year_path: str = None, period=None):
     """
     STEP 4 – Ledger Scrutiny Runner
 
@@ -33,10 +46,16 @@ def run_ls_for_company(company_name: str, fy: str, prev_year_path: str = None):
 
     # --- Run LS Engine ---
     # Load consolidated transactions for transaction-based reports
-    txn_files = sorted(consolidated_dir.glob("Transactions_*.csv"))
-    txn_path = txn_files[0] if txn_files else None
-    print(f"DEBUG txn_path: {txn_path}")
-    print(f"DEBUG txn_files: {txn_files}")
+    # ALL parts: large data is split over Transactions_1..n (only the first was
+    # read before, so later rows were silently left out of the scrutiny).
+    txn_files = sorted(consolidated_dir.glob("Transactions_*.csv"),
+                       key=lambda f: int(f.stem.split("_")[-1]) if f.stem.split("_")[-1].isdigit() else 0)
+    txn_path = [str(f) for f in txn_files] or None
+    # Report period chosen at the top of the app (default: all extracted data).
+    import company_info
+    if period is None:
+        period = company_info.get_report_period(company_name, fy)
+    fy_start = company_info._fy_bounds(fy)[0]
 
     # Group concern: pair each branch's previous-year extract with its current-year
     # extract -> branch-wise OB check (offsetting errors across branches can't hide).
@@ -62,8 +81,13 @@ def run_ls_for_company(company_name: str, fy: str, prev_year_path: str = None):
         conso_masterdata_path=conso_master,
         conso_ledgerview_path=txn_path,
         prev_year_path=prev_year_path,
-        prev_branch_pairs=prev_branch_pairs
+        prev_branch_pairs=prev_branch_pairs,
+        period=period, fy_start=fy_start,
+        stock_df=_load_stock_entries(extracted_dir)
     )
+    # Record the period this report covers (the page shows it / warns if changed).
+    paths.atomic_write_json(analysis_dir / "scrutiny_period.json",
+                            {"from": period[0].isoformat(), "to": period[1].isoformat()})
 
     output_file = analysis_dir / "Ledger_Scrutiny_Report.xlsx"
 

@@ -1,5 +1,7 @@
 # Tally TDL files
 
+**Not needed for the recommended method.** LS Tool's default *Tally XML* extraction sends its own TDL with every request, so nothing has to be loaded in Tally. These files are only for the older *ODBC* method.
+
 LS Tool reads Tally through ODBC (port 9400). These TDL files add the tables it reads. Load **one** of them in Tally (F1 → TDLs & Add-ons → F4) and restart Tally.
 
 ## Which file to load
@@ -22,6 +24,7 @@ Never load both: they define the same `DB_Mini` and `DB_Lite` tables, and Tally 
 | `DB_Mini_Multi` | The same lines as `DB_Mini` for **every loaded company**, plus a `CompanyName` column | | ✅ |
 | `Ledger_Multi` | Ledger master of every loaded company: parent, primary group, opening, closing and previous-year balance, GSTIN, PAN | | ✅ |
 | `Groups_Multi` | Group master of every loaded company: BS/PL nature and gross-profit flag | | ✅ |
+| `Stock_Closing` / `Stock_Closing_Multi` | Month-wise closing stock entered on ledgers (Ledger → Closing Balance by date), for the active company / every loaded company. Used by the Dashboards for monthly gross profit | | ✅ |
 
 Both files leave out **optional and cancelled** vouchers and non-accounting vouchers (such as orders).
 

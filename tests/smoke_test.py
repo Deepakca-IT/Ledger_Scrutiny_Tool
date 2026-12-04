@@ -69,6 +69,86 @@ mix = unify_gstin(pd.DataFrame({"$PartyGSTIN1": ["OLD", "OLD2"], "$_PartyGSTIN1"
 assert list(mix["$PartyGSTIN1"]) == ["NEW", "OLD2"] and "$_PartyGSTIN1" not in mix
 print("report sheets:", len(sheets))
 
+# Report period (internal audits): openings move to the period start, vouchers
+# are limited to it, and the opening-balance check is skipped mid-year.
+from datetime import date
+import company_info
+from engines.ls_engine import LSEngine
+_cd = paths.consolidated_dir(CO, FY)
+_txn = [str(f) for f in sorted(_cd.glob("Transactions_*.csv"))]
+_py = TMP / "py_master.csv"
+pd.DataFrame({"$Name": ["Old Deposit"], "$_PrimaryGroup": ["Deposits (Asset)"],
+              "$ClosingBalance": [-999], "$Nature_Led": ["BS"]}).to_csv(_py, index=False)
+
+
+def _run(period):
+    e = LSEngine(_cd / "Conso_MasterData.csv", _txn, prev_year_path=_py,
+                 period=period, fy_start=date(2025, 4, 1))
+    e.load_inputs()
+    return e.run_scrutiny()
+
+
+_full = _run(None)
+_part = _run((date(2025, 5, 1), date(2025, 6, 30)))
+_e = LSEngine(_cd / "Conso_MasterData.csv", _txn, period=(date(2025, 5, 1), date(2025, 6, 30)),
+              fy_start=date(2025, 4, 1))
+_e.load_inputs()
+_d, _t = _e._apply_period(_e.master_df.assign(**{"$_PrimaryGroup": _e.master_df["$_PrimaryGroup"].str.lower()}),
+                          _e.ledgerview_df)
+_sup = float(_d.loc[_d["$Name"] == "Supplier One", "$OpeningBalance"].iloc[0])
+_dates = pd.to_datetime(_t["$Date"], errors="coerce").dropna()
+assert _sup == 50000, _sup                          # 0 opening + April's 50,000
+assert _dates.min() >= pd.Timestamp("2025-05-01")   # April vouchers left out
+assert "Opening_Balance_Mismatch" in _full and "Opening_Balance_Mismatch" not in _part
+print("report period scrutiny: OK")
+
+# The app's route (run_ls_engine) must pass the period and stock to the engine.
+from engines import ls_engine as _lse
+_seen = {}
+_orig = _lse.LSEngine._apply_period
+_lse.LSEngine._apply_period = lambda self, d_, t_: (_seen.setdefault("p", self.period), _orig(self, d_, t_))[1]
+_lse.run_ls_engine(_cd / "Conso_MasterData.csv", _txn, period=(date(2025, 5, 1), date(2025, 6, 30)),
+                   fy_start=date(2025, 4, 1))
+_lse.LSEngine._apply_period = _orig
+assert _seen.get("p") == (date(2025, 5, 1), date(2025, 6, 30)), _seen
+print("report period reaches the engine: OK")
+
+# Closing stock not updated: maintained ledgers only; blank amount = not updated;
+# any day of the month counts; months not yet ended are not expected.
+_m3 = pd.DataFrame({"$Name": ["RM", "FG", "Unused"], "$_PrimaryGroup": ["Stock-in-Hand"] * 3,
+                    "$OpeningBalance": [-100.0, 0.0, 0.0]})
+_s3 = pd.DataFrame({"LedName": ["RM", "RM", "RM", "FG"],
+                    "StockDate": ["2025-04-15", "2025-05-31", "2025-06-30", "2025-07-31"],
+                    "StockAmount": [-110.0, None, -130.0, -5.0]})
+_e3 = LSEngine(_cd / "Conso_MasterData.csv", period=(date(2025, 4, 1), date(2025, 7, 20)),
+               fy_start=date(2025, 4, 1), stock_df=_s3)
+_e3.master_df = _m3
+_r3 = _e3._stock_not_updated().set_index("Stock Ledger")
+assert set(_r3.index) == {"RM", "FG"}, _r3                       # "Unused" skipped
+assert _r3.loc["RM", "Months Not Updated"] == "May-25", _r3      # blank May; Apr (15th) counts
+assert _r3.loc["FG", "Months Not Updated"] == "Apr-25, May-25, Jun-25"   # Jul not ended yet
+assert _r3.loc["FG", "Last Updated On"] == "(opening)" and _r3.loc["FG", "Last Value"] == 0.0
+print("closing stock not updated check: OK")
+
+# Period helpers: part-year data, default report period = all extracted months.
+company_info.save_data_period(CO, FY, date(2025, 4, 1), date(2025, 11, 30))
+assert not company_info.is_full_year(CO, FY)
+assert company_info.data_months(CO, FY)[-1] == "2025-11"
+assert company_info.get_report_period(CO, FY) == (date(2025, 4, 1), date(2025, 11, 30))
+company_info.save_report_period(CO, FY, "2025-08", "2025-11")
+assert company_info.get_report_period(CO, FY) == (date(2025, 8, 1), date(2025, 11, 30))
+company_info.save_report_period(CO, FY, "2025-04", "2025-11")
+print("period helpers: OK")
+
+# Group company starts unticked (by name); the last ticked choice is remembered.
+_av = ["Grp (2025-26) Group", "Grp, East", "Grp, West"]
+assert company_info.default_company_selection(CO, FY, _av) == ["Grp, East", "Grp, West"]
+company_info.save_company_selection(CO, FY, ["Grp, East"])
+assert company_info.default_company_selection(CO, FY, _av) == ["Grp, East"]
+assert company_info.default_company_selection(CO, FY, ["Other Co"]) == ["Other Co"]
+paths.config_path(CO, FY, "tally_companies.json").unlink()
+print("company default selection: OK")
+
 from streamlit.testing.v1 import AppTest
 fails = 0
 at = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=120)
@@ -76,7 +156,7 @@ at.run()
 assert CO in at.selectbox(key="selected_company").options
 assert all(o in ("", CO) for o in at.selectbox(key="selected_company").options)
 at.selectbox(key="selected_company").select(CO).run()
-pages = ["overview", "extract", "analysis", "tdsrules", "scrutiny", "viewer", "related", "contra", "msme", "clause44"]
+pages = ["overview", "dashboards", "extract", "analysis", "tdsrules", "scrutiny", "viewer", "related", "contra", "msme", "clause44"]
 for p in pages:
     at.session_state["nav_page"] = p
     at.run()
@@ -94,6 +174,43 @@ ov_ok = (sc["done"] and any(n == "Same_Opening_Closing" and k > 0 for n, k in sc
          and ov["next"] is not None and ov["next"]["key"] in ("analysis", "tdsrules"))
 fails += not ov_ok
 print(f"overview status: {'OK' if ov_ok else ov}")
+
+# Dashboards: month-wise stock (as entered on the stock ledger) moves gross profit.
+import dashboard_engine as de
+L = de.load_lines(CO, FY)
+gp0 = de.pl_monthly(L, FY).loc["Gross profit", "2025-04"]
+pd.DataFrame({"LedName": ["Closing Stock"] * 2, "StockDate": ["2025-04-30", "2025-05-31"],
+              "StockAmount": [-1500, -1200]}).to_csv(paths.extracted_dir(CO, FY) / "HO_Stock.csv", index=False)
+stk = de.load_stock(CO, FY)
+pl = de.pl_monthly(L, FY, stk, opening_stock=1000)
+st_ok = (stk.get("2025-04") == 1500 and stk.get("2025-06") == 1200
+         and round(pl.loc["Gross profit", "2025-04"] - gp0, 2) == 500
+         and pl.loc["Opening stock", "Year"] == 1000 and pl.loc["Closing stock", "Year"] == 1200)
+fails += not st_ok
+print(f"dashboard stock: {'OK' if st_ok else (stk, pl)}")
+(paths.extracted_dir(CO, FY) / "HO_Stock.csv").unlink()
+
+# Tally's P&L layout: Direct Incomes and custom gross-profit groups (e.g. branch
+# transfers, one NET line) above GP; stock carries its opening until first entry.
+_L2 = pd.DataFrame({"Month": ["2025-04"] * 4, "Amount": [1000.0, -600.0, 50.0, 25.0],
+                    "$Led_BaseGroup": ["Sales Accounts", "Purchase Accounts", "Direct Incomes",
+                                       "Goods Branch Transferred A/c."]})
+_M2 = pd.DataFrame({"$_PrimaryGroup": ["Goods Branch Transferred A/c.", "Sales Accounts"],
+                    "$Nature_Led": ["PL", "PL"], "$GP": [1, 1]})
+_c2 = de.custom_groups(_M2)
+_p2 = de.pl_monthly(_L2, FY, None, 0.0, _c2)
+assert _c2 == {"Goods Branch Transferred A/c.": "trading"}
+assert _p2.loc["Gross profit", "2025-04"] == 1000 - 600 + 50 + 25, _p2
+assert list(_p2.index).index("Goods Branch Transferred A/c.") < list(_p2.index).index("Gross profit")
+pd.DataFrame({"$Name": ["Closing Stock"], "$_PrimaryGroup": ["Stock-in-Hand"],
+              "$OpeningBalance": [-800.0]}).to_csv(paths.extracted_dir(CO, FY) / "STK_MasterData.csv", index=False)
+pd.DataFrame({"LedName": ["Closing Stock"] * 2, "StockDate": ["2025-05-31", "2025-06-30"],
+              "StockAmount": [-900.0, None]}).to_csv(paths.extracted_dir(CO, FY) / "STK_Stock.csv", index=False)
+_s2 = de.load_stock(CO, FY, "STK")
+assert (_s2["2025-04"], _s2["2025-05"], _s2["2025-06"]) == (800.0, 900.0, 900.0), _s2
+for _f in ("STK_MasterData.csv", "STK_Stock.csv"):
+    (paths.extracted_dir(CO, FY) / _f).unlink()
+print("dashboard P&L layout + stock carry: OK")
 
 # The overview page must refresh after a step runs (it is cached).
 import time, company_info
@@ -128,6 +245,7 @@ at.session_state["tally_connected"] = True
 at.session_state["tally_info"] = {"companies": ["Grp (25-26)", "Grp, East", "Grp, West"]}
 at.session_state["nav_page"] = "extract"
 at.run()
+at.radio(key="extract_method").set_value("ODBC (older)").run()
 at.multiselect(key="multi_companies").set_value(["Grp, East", "Grp, West"]).run()
 at.button(key="btn_extract_multi").click().run()
 ex = [e.message for e in at.exception]
@@ -135,9 +253,33 @@ fails += bool(ex)
 ok_multi = calls == [["Grp, East", "Grp, West"]] and not ex
 fails += not ok_multi
 print(f"group concern multi-extract: {'OK' if ok_multi else (calls, ex)}")
+
+# Same through the recommended XML method (Tally faked).
+from engines import tally_xml
+xcalls = []
+tally_xml.list_companies = lambda: ["Grp (25-26) Group", "Grp, East", "Grp, West"]
+extract_engine.main_xml = lambda co, fy, picks, concern_type="", replace_existing=True, \
+    progress=None, days=None, upto=None: (xcalls.append((picks, concern_type)) or {
+        "seconds": 1.0, "warnings": [], "branches": [(p_, p_, 10, 5) for p_ in picks]})
+at.radio(key="extract_method").set_value("Tally XML (recommended)").run()
+at.button(key="btn_xml_list").click().run()
+_xdef_ok = at.multiselect(key="xml_pick_multi").value == ["Grp, East", "Grp, West"]
+at.button(key="btn_extract_xml").click().run()
+ex = [e.message for e in at.exception]
+ok_xml = xcalls == [(["Grp, East", "Grp, West"], "Group Concern")] and not ex and _xdef_ok
+fails += not ok_xml
+print(f"group concern XML extract: {'OK' if ok_xml else (xcalls, ex)}")
 at.session_state["nav_page"] = "msme"
 at.run()
 ex = [e.message for e in at.exception]
 fails += bool(ex)
 print(f"group concern msme page: {'OK' if not ex else ex}")
+# Part-year data: Report period selector in the top bar; MSME is full-year only.
+at.session_state["nav_page"] = "msme"
+at.run()
+_rp_ok = (any(s.key and s.key.startswith("rp_from_") for s in at.selectbox)
+          and any("Full year only" in i.value for i in at.info) and not at.exception)
+fails += not _rp_ok
+print(f"part-year UI (report period, MSME full year only): {'OK' if _rp_ok else 'FAIL'}")
+(paths.config_path(CO, FY, "data_period.json")).unlink()
 sys.exit(1 if fails else 0)

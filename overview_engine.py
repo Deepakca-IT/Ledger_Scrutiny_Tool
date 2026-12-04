@@ -137,6 +137,9 @@ def _msme_status(company, fy):
         if not msme_engine._conso_master(company, fy).exists():
             row["detail"] = "Needs consolidated data"
             return row
+        if not company_info.is_full_year(company, fy):
+            row["detail"] = "Full year only (data is part year)"
+            return row
         master = msme_engine.load_master(company, fy) or {}
         cr = msme_engine.creditors_with_credit_balance(company, fy)
         filled = sum(1 for v in master.values() if str(v.get("registered", "")).strip())

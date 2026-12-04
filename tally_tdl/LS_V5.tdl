@@ -7,6 +7,9 @@
 ;;   Groups_Multi         - EVERY company loaded in Tally, with a CompanyName
 ;;                          column (used for group concerns: open the branches
 ;;                          together and extract them in one go)
+;;   Stock_Closing,
+;;   Stock_Closing_Multi  - month-wise closing stock entered on ledgers
+;;                          (active company / every loaded company)
 ;; Only standard Tally fields are used. Asking Tally for a field it does not
 ;; know (e.g. a "group company" flag) can freeze it, so none is used here.
 
@@ -119,4 +122,38 @@
 
 [Collection: Groups_Multi]
 	Collection		: Groups_Each : LS_Companies
+	Is ODBC Table	: Yes
+
+;; ═══ 3. Month-wise closing stock entered on ledgers ═════════════════════════
+;; When stock is not kept in Tally, month-end values are entered on the stock
+;; ledger (Ledger -> Closing Balance by date). These read that date-wise list
+;; straight from the ledger master (no stock calculation). Debit = negative.
+;; Tested 01-12-2026 on a 16-company group: matches Tally, under 1 second.
+
+[Collection: Stock_Ledgers]
+	Type	: Ledger
+	Fetch	: Name, Parent, LedgerClosingValues
+
+;; Active company
+[Collection: Stock_Closing]
+	Source Collection	: Stock_Ledgers
+	Walk				: LedgerClosingValues
+	Compute	: LedName		: $().Name
+	Compute	: LedParent		: $().Parent
+	Compute	: StockDate		: $Date
+	Compute	: StockAmount	: $Amount
+	Is ODBC Table		: Yes
+
+;; Every loaded company, with CompanyName
+[Collection: Stock_Closing_Each]
+	Source Collection	: Stock_Ledgers
+	Walk				: LedgerClosingValues
+	Compute	: CompanyName	: $$LoopCollObj:$Name
+	Compute	: LedName		: $().Name
+	Compute	: LedParent		: $().Parent
+	Compute	: StockDate		: $Date
+	Compute	: StockAmount	: $Amount
+
+[Collection: Stock_Closing_Multi]
+	Collection		: Stock_Closing_Each : LS_Companies
 	Is ODBC Table	: Yes
