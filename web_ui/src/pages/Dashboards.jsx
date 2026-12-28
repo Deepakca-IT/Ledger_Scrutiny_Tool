@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from 'react'
 import { api, download, useApi } from '../api.js'
 import { C, Chart } from '../charts.jsx'
 import { amt, change, isNum, money, tileVal } from '../format.js'
-import { Act, Btn, Card, Check, Field, Grid, Load, Modal, Msg, Page, Pick, Seg, Tabs, TGrid, useApp } from '../ui.jsx'
+import { Full, Act, Btn, Card, Check, Field, Grid, Load, Modal, Msg, Page, Pick, Seg, Tabs, TGrid, useApp } from '../ui.jsx'
 
 const RAG = { green: '#16A34A', amber: '#F59E0B', red: '#DC2626', '': '#CBD5E1' }
 const RAG_NAME = { green: 'Green', amber: 'Amber', red: 'Red' }
@@ -175,8 +175,8 @@ function PL({ p }) {
   const q = useApi('dash_pl', p)
   return <Load q={q}>{(d) => <>
     <Card title="Monthly profit & loss" small={d.stock ? 'with month-wise closing stock from Tally' : 'before stock adjustment (no month-wise closing stock)'} right={<Act run={() => download('dash_pl_xlsx', p)}>⬇ Excel</Act>}>
-      <div className="tablewrap"><table className="plain"><thead><tr><th>Line</th>{d.columns.map((c) => <th key={c} className="num">{c}</th>)}</tr></thead>
-        <tbody>{d.rows.map((r) => { const pct = r.line.endsWith('%'); return <tr key={r.line} className={/^(gross profit|net profit|sales)$/i.test(r.line) ? 'total' : ''}><td>{r.line}</td>{r.values.map((v, i) => <td key={i} className="num">{pct ? (isNum(v) ? `${v.toFixed(1)}%` : '') : amt(v)}</td>)}</tr> })}</tbody></table></div></Card>
+      <Full><div className="tablewrap"><table className="plain pin1"><thead><tr><th>Line</th>{d.columns.map((c) => <th key={c} className="num">{c}</th>)}</tr></thead>
+        <tbody>{d.rows.map((r) => { const pct = r.line.endsWith('%'); return <tr key={r.line} className={/^(gross profit|net profit|sales)$/i.test(r.line) ? 'total' : ''}><td>{r.line}</td>{r.values.map((v, i) => <td key={i} className="num">{pct ? (isNum(v) ? `${v.toFixed(1)}%` : '') : amt(v)}</td>)}</tr> })}</tbody></table></div></Full></Card>
     <Card title="Margins by month"><Chart type="line" unit="pct" rows={d.margins} series={[{ key: 'GP %', color: C.main }, { key: 'NP %', color: C.second }]} /></Card>
   </>}</Load>
 }

@@ -1,6 +1,6 @@
 """Token-free updates from public GitHub Releases.
 
-Once a day the app asks GitHub for the latest release. If it is newer, the
+When it opens (at most once an hour) the app asks GitHub for the latest release. If it is newer, the
 update ZIP is downloaded, checked against its published SHA-256, and unpacked
 into update_staging/. run.bat / run_app.bat copy it over the app at the next
 launch, before Python starts, then delete the staging folder.
@@ -17,7 +17,7 @@ import os
 import re
 import shutil
 import zipfile
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -80,16 +80,18 @@ def _requirements_hash():
     return _sha256("\n".join(lines).encode())
 
 
-def _checked_today():
+def _checked_recently():
+    """Checked within the last hour: GitHub limits how often one office may ask."""
     try:
-        return json.loads(STATE_FILE.read_text(encoding="utf-8")).get("last_check") == date.today().isoformat()
-    except (OSError, ValueError):
+        last = datetime.fromisoformat(json.loads(STATE_FILE.read_text(encoding="utf-8"))["last_check"])
+        return 0 <= (datetime.now() - last).total_seconds() < 3600
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
 def _remember_check():
     try:
-        STATE_FILE.write_text(json.dumps({"last_check": date.today().isoformat()}), encoding="utf-8")
+        STATE_FILE.write_text(json.dumps({"last_check": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
     except OSError:
         pass
 
@@ -115,11 +117,13 @@ def check_for_update(force=False):
     """Return {'status': 'skipped'|'dev'|'up_to_date'|'update_available'|'error', ...}."""
     if dev_mode():
         return {"status": "dev"}
-    if not force and _checked_today():
+    if not force and _checked_recently():
         return {"status": "skipped"}
     _remember_check()
     try:
         rel = _latest_release()
+    except (requests.ConnectionError, requests.Timeout):
+        return {"status": "error", "message": "Could not reach GitHub. Check the internet connection and try again."}
     except Exception as e:
         return {"status": "error", "message": f"Could not check for updates: {e}"}
     cur = current_version()
@@ -129,18 +133,22 @@ def check_for_update(force=False):
             "notes": rel["notes"], "release": rel}
 
 
-def _download(url, limit):
+def _download(url, limit, progress=None):
+    """progress(fraction or None) is called as the data arrives."""
     with requests.get(url, timeout=TIMEOUT * 4, stream=True) as r:
         r.raise_for_status()
         buf = io.BytesIO()
+        size = int(r.headers.get("Content-Length") or 0)
         for chunk in r.iter_content(64 * 1024):
             buf.write(chunk)
             if buf.tell() > limit:
                 raise ValueError("Update file is larger than expected.")
+            if progress:
+                progress(min(buf.tell() / size, 1.0) if size else None)
         return buf.getvalue()
 
 
-def stage_update(info):
+def stage_update(info, progress=None):
     """Download, verify and unpack an available update for the next launch.
 
     Returns {'status': 'staged'|'installer_required'|'error', ...}.
@@ -149,7 +157,7 @@ def stage_update(info):
         return {"status": "error", "message": "Updates are disabled in the development copy."}
     rel = info["release"]
     try:
-        data = _download(rel["zip_url"], MAX_ZIP_BYTES)
+        data = _download(rel["zip_url"], MAX_ZIP_BYTES, progress)
         expected = _download(rel["sha_url"], 4096).decode("ascii", "ignore").split()[0].lower()
         if _sha256(data) != expected:
             raise ValueError("Update file failed its checksum.")
@@ -175,6 +183,10 @@ def stage_update(info):
                 dest.write_bytes(z.read(n))
         READY_FLAG.write_text(rel["version"], encoding="utf-8")
         return {"status": "staged", "latest": rel["version"]}
+    except (requests.ConnectionError, requests.Timeout):
+        READY_FLAG.unlink(missing_ok=True)
+        shutil.rmtree(STAGING_DIR, ignore_errors=True)
+        return {"status": "error", "message": "The download stopped. Check the internet connection and try again."}
     except Exception as e:
         READY_FLAG.unlink(missing_ok=True)
         shutil.rmtree(STAGING_DIR, ignore_errors=True)

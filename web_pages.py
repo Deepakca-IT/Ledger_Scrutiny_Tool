@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import traceback
 from datetime import date, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from web_common import (Download, UserError, api, cached, clear_cache, company_o
 
 HERE = Path(__file__).resolve().parent
 UPDATE = {}            # filled by the start-up check
+_update_lock = threading.Lock()
 
 
 def app_version():
@@ -42,7 +44,7 @@ def app_version():
 def boot(p):
     return {"version": app_version(), "companies": list_companies(),
             "fy_choices": fs_engine.available_fy_choices(),
-            "entity_types": fs_grouping.ALL_ENTITY_TYPES, "update": UPDATE}
+            "entity_types": fs_grouping.ALL_ENTITY_TYPES, "update": dict(UPDATE)}
 
 
 @api("context")
@@ -213,40 +215,61 @@ def api_clear_cache(p):
     return {"message": "Cache cleared. Reports will rebuild."}
 
 
-def apply_update_result(res):
+def _run_update(force):
+    """Check GitHub and download a newer version. UPDATE["busy"] tells the screen what is
+    going on: {text, frac}. One at a time; a second caller waits for the first."""
     import updater
-    if res.get("status") == "update_available":
-        res = updater.stage_update(res)
-    if res.get("status") == "staged":
-        UPDATE.update(staged=res["latest"])
-    elif res.get("status") == "installer_required":
-        UPDATE.update(installer=res["latest"], page=updater.RELEASES_PAGE)
-    return res
+    with _update_lock:
+        try:
+            UPDATE["busy"] = {"text": "Checking for a new version…", "frac": None}
+            res = updater.check_for_update(force=force)
+            if res.get("status") == "update_available":
+                new = res["latest"]
+                if updater.staged_version() == new:
+                    res = {"status": "staged", "latest": new}
+                else:
+                    def show(frac=None):
+                        UPDATE["busy"] = {"text": f"Downloading version {new}…", "frac": frac}
+                    show()
+                    res = updater.stage_update(res, show)
+                    if res.get("status") == "error":
+                        UPDATE.pop("staged", None)
+            if res.get("status") == "staged":
+                UPDATE.update(staged=res["latest"])
+            elif res.get("status") == "installer_required":
+                UPDATE.update(installer=res["latest"], page=updater.RELEASES_PAGE)
+            return res
+        finally:
+            UPDATE.pop("busy", None)
 
 
 def startup_update_check():
-    """Once a day, as in the Streamlit app. Never stops the app."""
+    """When the app opens. Never stops the app."""
     try:
         import updater
         UPDATE["dev"] = updater.dev_mode()
         if updater.staged_version():
             UPDATE["staged"] = updater.staged_version()
-        else:
-            apply_update_result(updater.check_for_update())
+        _run_update(False)
     except Exception:
         pass
 
 
+@api("update_status")
+def update_status(p):
+    return dict(UPDATE)
+
+
 @api("check_update")
 def check_update(p):
-    import updater
-    res = apply_update_result(updater.check_for_update(force=True))
+    res = _run_update(True)
+    st = res.get("status")
     msg = {"up_to_date": f"You have the latest version, v{app_version()}.",
-           "staged": "The update is ready. It installs the next time you reopen the app.",
-           "installer_required": "The new version needs the full installer.",
+           "staged": f"Version {res.get('latest')} is downloaded. To install it, close the Audit Lite window and open it again.",
+           "installer_required": f"Version {res.get('latest')} needs the full installer.",
            "dev": "This is the development copy; it does not update itself."}
-    return {"update": UPDATE, "message": msg.get(res.get("status"),
-                                                 res.get("message", "Could not check for updates."))}
+    return {"status": st, "update": dict(UPDATE),
+            "message": msg.get(st, res.get("message", "Could not check for updates."))}
 
 
 # ══ Auto-sync ════════════════════════════════════════════════════════════════

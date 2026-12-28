@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
 import { AppCtx, Btn, Modal, Msg, Pick, useApp } from './ui.jsx'
-import { Icon } from './icons.jsx'
+import { Icon, Logo } from './icons.jsx'
 import { AutoSync, Companies, DataFolder, Profile } from './dialogs.jsx'
 import Overview from './pages/Overview.jsx'
 import Dashboards from './pages/Dashboards.jsx'
@@ -19,10 +19,10 @@ import Clause44 from './pages/Clause44.jsx'
 const NAV = [
   ['Workflow', [['extract', 'Extract from Tally', Extract],
     ['analysis', 'Analysis', Analysis], ['tdsrules', 'TDS Rules', Rules]]],
-  ['Insights', [['dashboards', 'Dashboards', Dashboards]]],
   ['Audit modules', [['opening', 'Audited Balance Check', Opening], ['scrutiny', 'Ledger Scrutiny', Scrutiny], ['viewer', 'TDS Compliance', Tds],
     ['related', 'Related Parties', Related], ['contra', 'Contra Balances', Contra],
     ['msme', '43B(h) MSME', Msme], ['clause44', 'Clause 44 (GST)', Clause44]]],
+  ['Insights', [['dashboards', 'Dashboards', Dashboards]]],
 ]
 // Overview opens from the top bar.
 const PAGES = { overview: Overview, ...Object.fromEntries(NAV.flatMap(([, ps]) => ps.map(([k, , C]) => [k, C]))) }
@@ -36,7 +36,7 @@ const keep = (k, v) => localStorage.setItem(k, JSON.stringify(v))
 function Group({ name, has, closed, flip, children }) {
   const shut = closed.includes(name)
   return <>
-    <button type="button" className={`grp ${shut ? 'shut' : ''} ${shut && has ? 'has' : ''}`} aria-expanded={!shut} onClick={() => flip(name)}>{name}<Icon name="down" size={14} /></button>
+    <button type="button" className={`grp ${shut ? 'shut' : ''} ${shut && has ? 'has' : ''}`} aria-expanded={!shut} onClick={() => flip(name)}><Icon name={name} size={18} /><span>{name}</span><Icon name="down" size={14} /></button>
     {!shut && children}
   </>
 }
@@ -53,6 +53,7 @@ export default function App() {
   const [ask, setAsk] = useState(null)
   const [jobs, setJobs] = useState({})
   const [other, setOther] = useState(null)
+  const [upd, setUpd] = useState(null)        // what the updater is doing or has ready
   const [rev, setRev] = useState(0)          // bump = pages reload their data
   const dirtyRef = useRef(false)
   const pageRef = useRef(page); pageRef.current = page
@@ -143,7 +144,18 @@ export default function App() {
   const hide = hidden && !!ctx               // the button to bring it back is in the top bar
   const togglePanel = () => { setHidden(!hidden); keep('panel_hidden', !hidden) }
   const fold = { closed, flip: (g) => setClosed((c) => { const n = c.includes(g) ? c.filter((x) => x !== g) : [...c, g]; keep('panel_closed', n); return n }) }
-  const up = boot?.update || {}
+  const up = upd || boot?.update || {}
+  useEffect(() => {                          // the check made when the app opens may still be running
+    if (!boot || boot.update.dev) return
+    let live = true
+    const look = async () => {
+      const u = await api('update_status').catch(() => null)
+      if (!live || !u) return
+      setUpd(u); if (u.busy) setTimeout(look, 1000)
+    }
+    look()
+    return () => { live = false }
+  }, [!!boot])
 
   if (fatal) return <div className="main"><Msg kind="err">{fatal}</Msg></div>
   if (!boot) return <div className="wait"><i className="spin" /> Opening Audit Lite…</div>
@@ -151,14 +163,14 @@ export default function App() {
     <AppCtx.Provider value={app}>
       <div className={hide ? 'shell wide' : 'shell'}>
         {!hide && <nav className="side" id="panel">
-          <div className="brand"><span className="logo">CA</span><span>Audit Lite<small>Audit workspace</small></span></div>
+          <div className="brand"><Logo /><span>Audit Lite<small>Audit workspace</small></span></div>
           <Pick aria-label="Company" value={company || ''} disabled={!boot.companies.length} options={boot.companies} onChange={(c) => change(c)} empty="No company yet" />
           {NAV.map(([g, ps]) => <Group key={g} name={g} {...fold} has={ps.some(([k]) => k === page)}>
             {ps.map(([k, l]) => <button type="button" key={k} className={k === page ? 'nav on' : 'nav'} aria-current={k === page ? 'page' : undefined} onClick={() => go(k)}><Icon name={k} />{l}</button>)}</Group>)}
           <Group name="Settings" {...fold}>
-            {[['companies', 'Companies & years'], ['autosync', 'Auto-sync from Tally'], ['profile', 'Firm profile'], ['folder', 'Data folder (LAN sharing)']]
+            {[['companies', 'Companies & years'], ['autosync', 'Auto-sync from Tally'], ['profile', 'Firm profile'], ['folder', 'Data folder (LAN sharing)'], ...(up.dev ? [] : [['check_update', 'Check for updates']])]
               .map(([k, l]) => <button type="button" key={k} className="nav sm" onClick={() => setDialog(k)}><Icon name={k} />{l}</button>)}
-            {[['open_folder', 'Open data folder'], ['clear_cache', 'Clear cache'], ...(up.dev ? [] : [['check_update', 'Check for updates']])]
+            {[['open_folder', 'Open data folder'], ['clear_cache', 'Clear cache']]
               .map(([k, l]) => <button type="button" key={k} className="nav sm" onClick={async () => {
                 try { const r = await api(k); if (r.message) toast(r.message); if (k !== 'open_folder') reboot(company, fy) } catch (e) { toast(e.message, true) }
               }}><Icon name={k} />{l}</button>)}
@@ -168,7 +180,8 @@ export default function App() {
         <div className="body">
           {ctx && <TopBar change={change} hide={hide} togglePanel={togglePanel} />}
           <main className="main">
-            {up.staged && <Msg kind="ok">Update v{up.staged} is ready. It installs the next time you reopen the app.</Msg>}
+            {up.busy?.text.startsWith('Downloading') && dialog !== 'check_update' && <Msg><i className="spin" /> {up.busy.text} You can go on working.<Progress frac={up.busy.frac} /></Msg>}
+            {up.staged && <Msg kind="ok">Version {up.staged} is downloaded. To install it, close the Audit Lite window and open it again.</Msg>}
             {up.installer && <Msg kind="warn">Version {up.installer} needs the full installer. <a href={up.page} target="_blank" rel="noreferrer">Download it</a></Msg>}
             {other && <Msg kind="warn">⚠️ {other.user} on {other.host} has this company open. Avoid saving the same things at the same time.</Msg>}
             {!company ? <Msg>Create your first company to begin. <button type="button" className="link" onClick={() => setDialog('companies')}>Create company</button></Msg>
@@ -180,12 +193,34 @@ export default function App() {
       {dialog === 'companies' && <Companies onClose={() => setDialog('')} />}
       {dialog === 'autosync' && <AutoSync onClose={() => setDialog('')} />}
       {dialog === 'profile' && <Profile onClose={() => setDialog('')} />}
+      {dialog === 'check_update' && <Updates up={up} setUp={setUpd} version={boot.version} onClose={() => setDialog('')} />}
       {dialog === 'folder' && <DataFolder onClose={() => setDialog('')} />}
       {ask && <Modal title={ask.title} size="small" onClose={() => { ask.ok(false); setAsk(null) }} foot={<>
         <Btn onClick={() => { ask.ok(false); setAsk(null) }}>Cancel</Btn>
         <Btn kind={ask.danger ? 'danger' : 'main-act'} onClick={() => { ask.ok(true); setAsk(null) }}>{ask.yes || 'Yes'}</Btn></>}><p>{ask.text}</p></Modal>}
       <div className="toasts" aria-live="polite">{toasts.map((t) => <div key={t.id} className={t.err ? 'toast err' : 'toast'} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>{t.text}</div>)}</div>
     </AppCtx.Provider>)
+}
+
+const Progress = ({ frac }) => (typeof frac === 'number' ? <div className="prog"><i style={{ width: `${frac * 100}%` }} /></div> : null)
+
+function Updates({ up, setUp, version, onClose }) {
+  const [res, setRes] = useState(null)       // null = still checking or downloading
+  const run = async () => {
+    setRes(null)
+    let going = true
+    const look = async () => { const u = await api('update_status').catch(() => null); if (going) { if (u) setUp(u); setTimeout(look, 400) } }
+    look()
+    try { const r = await api('check_update'); going = false; setUp(r.update); setRes(r) } catch (e) { going = false; setRes({ status: 'error', message: e.message }) }
+  }
+  useEffect(() => { run() }, [])
+  const kind = { up_to_date: 'ok', staged: 'ok', installer_required: 'warn', dev: 'info' }[res?.status] || 'err'
+  return <Modal title="Check for updates" size="small" onClose={onClose} foot={<>{kind === 'err' && res && <Btn onClick={run}>Try again</Btn>}<Btn kind="main-act" onClick={onClose}>Close</Btn></>}>
+    <p className="note">This computer has version {version}.</p>
+    <div aria-live="polite">{!res ? <Msg><i className="spin" /> {up.busy?.text || 'Checking for a new version…'} {typeof up.busy?.frac === 'number' && <span className="muted">{Math.round(up.busy.frac * 100)}%</span>}<Progress frac={up.busy?.frac} /></Msg>
+      : <Msg kind={kind}>{res.message} {res.status === 'installer_required' && <a href={res.update.page} target="_blank" rel="noreferrer">Download it</a>}</Msg>}</div>
+    {!res && <p className="note">You can close this and go on working; the download continues.</p>}
+  </Modal>
 }
 
 function TopBar({ change, hide, togglePanel }) {

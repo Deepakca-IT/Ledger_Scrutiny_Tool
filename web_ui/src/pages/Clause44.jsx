@@ -41,5 +41,5 @@ function Suppliers({ rows, cats, setRows }) {
   const key = (r) => `${r.Party}|${r.GSTIN}`
   const put = (ks, v) => setRows(rows.map((r) => (ks.has(key(r)) ? { ...r, Category: v } : r)))
   return <Grid cols={[{ key: 'Party', label: 'Party', w: 360 }, { key: 'GSTIN', label: 'GSTIN', w: 170 }, { key: 'Amount', label: 'Amount', kind: 'money0', w: 150 }, { key: 'Category', label: 'Category', w: 180, render: (r) => <Pick value={r.Category} options={cats} onChange={(v) => put(new Set([key(r)]), v)} /> }]}
-    rows={rows} rowKey={key} sel={sel} onSel={setSel} height={520} search="Search party, GSTIN or category…" tools={<><Pick value={to} options={cats} onChange={setTo} /><Btn disabled={!sel.size} onClick={() => { put(sel, to); setSel(new Set()) }}>Apply to ticked</Btn></>} />
+    edit rows={rows} rowKey={key} sel={sel} onSel={setSel} height={520} search="Search party, GSTIN or category…" tools={<><Pick value={to} options={cats} onChange={setTo} /><Btn disabled={!sel.size} onClick={() => { put(sel, to); setSel(new Set()) }}>Apply to ticked</Btn></>} />
 }

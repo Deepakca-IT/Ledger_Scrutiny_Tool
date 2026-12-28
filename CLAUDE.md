@@ -109,7 +109,7 @@ Clause 44) happens **within the selected year**.
   `paths.LOCK_STALE_SECONDS` (180s) are ignored (crash-safe); same user+host never self-warns.
 - **Open-source edition (2026-11):** no licence check, no token, no compiled modules. `dev_mode.txt`
   (git-ignored) only shows in-development features.
-- **Updates (`updater.py`):** once a day the app reads the latest public GitHub release, downloads
+- **Updates (`updater.py`):** when it opens (at most once an hour) the app reads the latest public GitHub release, downloads
   `LS_Tool_update_<ver>.zip`, checks its `.sha256`, refuses any file outside `updater.ALLOWED` (never
   launchers or Python), and stages it in `update_staging/` + `update_ready.txt`. `run.bat`/`run_app.bat`
   copy it in at the next launch. If `manifest.json`'s requirements hash differs from the installed
@@ -435,6 +435,14 @@ only openpyxl ships now).
   from 9 entries, keyboard works, list drawn over the page. The Streamlit fallback keeps its old look.
   Overview is a button in the top bar, not in the left panel (maintainer 2026-12-25). The left panel hides with the ☰ button in the top bar and its headings fold (`Group` in `App.jsx`); both are remembered
   per PC in localStorage (`panel_hidden`, `panel_closed`).
+  Headings have icons; order Workflow, Audit modules, Insights, Settings (maintainer 2026-12-28).
+  **Logo (maintainer's choice 2026-12-28):** letter A with an amber tick on teal: `Logo` in `icons.jsx`, the window icon in `web_ui/index.html`,
+  and `app.ico` drawn by `tools/make_icon.py`. Change all three together; `app.ico` reaches PCs only through the installer.
+- **Report tables (maintainer, 2026-12-28):** `web_ui/src/grid.jsx` is the one table of every report: full screen (Esc closes), filter and sort
+  per column, drag / double-click a column edge, name column fixed, PAN and GSTIN always readable. The total is of the rows shown; the summary
+  boxes and the page's own Excel button stay full. "Excel of rows shown" (`grid_xlsx`) has an About sheet with the filters. Widths are kept per PC
+  (localStorage `col_widths`), filters never. `edit` on a table where users fill in values keeps rows in place while typing. Statement layouts
+  (Monthly P&L, contra) use `Full`: full screen only.
 - **Installed app (1.3.0):** the shortcut runs `app_launch.py` = hidden `web_server.py` on 8620 + an Edge/Chrome window with its own
   profile (`window_profile/`, git-ignored; keeps localStorage); closing the last window stops the server, a second click opens another
   window. `web_dist/` ships in the installer and in update ZIPs (`updater.ALLOWED`); run `npm run build` before either. pyodbc is left out
@@ -711,6 +719,9 @@ back (prefer a logfile/traceback over screenshots) for interactive + Tally-conne
   run both tests, commit and push, run `python\python.exe tools\make_release.py` (needs a clean tree),
   build `ISCC installer.iss` (only when launchers, Python or packages changed, or for a new PC), then
   create GitHub release `v<version>` with the update ZIP, its `.sha256` and the installer.
+  Upload with GitHub's CLI, no browser or dragging (maintainer's wish, 2026-12-28; signed in once on the dev PC):
+  `D:\Dev\GitHub_CLI\bin\gh.exe release create v<version> <files> --draft --target <commit> --title … --notes-file …`, download the
+  files back and compare them, then `gh release edit v<version> --draft=false --latest`. Files: the ZIP, the installer and a `.sha256` of each.
 
 ---
 

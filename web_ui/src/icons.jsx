@@ -22,9 +22,22 @@ const D = {
   clear_cache: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
   check_update: 'M12 20V9M7 13l5-5 5 5M4 4h16',
   help: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM9.7 9.6a2.4 2.4 0 1 1 3.6 2.1c-.9.5-1.3 1-1.3 1.8M12 16.3v.1',
+  // Headings of the left panel
+  Workflow: 'M4 4h6v5H4zM14 15h6v5h-6zM7 9v5a3 3 0 0 0 3 3h4M12 14.500l2.500 2.500-2.500 2.500',
+  'Audit modules': 'M9 4h6v3H9zM9 5.500H5.500V21h13V5.500H15M8.500 14l2.500 2.500 4.500-5',
+  Insights: 'M4 4v16h16M7.500 15l4-4.500 3 2.500 5-6.500M15.500 6.500h4v4',
+  Settings: 'M12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 6V3M12 21v-3M6 12H3M21 12h-3M7.750 7.750L5.600 5.600M18.400 18.400l-2.150-2.150M16.250 7.750l2.150-2.150M5.600 18.400l2.150-2.150',
+  filter: 'M4 5h16l-6.500 7.500V19l-3-1.500v-5z',
+  expand: 'M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7',
+  shrink: 'M20 10h-6V4M14 10l6.500-6.500M4 14h6v6M10 14l-6.500 6.500',
   menu: 'M4 6h16M4 12h16M4 18h16',
   down: 'M6 9l6 6 6-6',
 }
 export const Icon = ({ name, size = 17 }) => (
   <svg className="icon" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={D[name]} /></svg>)
+
+// The letter A with a tick. The same drawing is in index.html (window icon) and app.ico (tools/make_icon.py).
+export const Logo = ({ size = 34 }) => (
+  <svg className="logo" width={size} height={size} viewBox="0 0 64 64" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect width="64" height="64" rx="15" fill="#12897F" /><path d="M15 50L32 13l17 37" stroke="#fff" strokeWidth="7" /><path d="M25 37l6 6 13-14" stroke="#FDBA4D" strokeWidth="6" /></svg>)

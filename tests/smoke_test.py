@@ -199,6 +199,22 @@ except web_common.UserError as e:
 shutil.rmtree(paths.BASE / CW)
 print("analysis without Winman: OK")
 
+# Excel of the rows shown in a table (any screen)
+import io as _io, openpyxl as _ox, datetime as _dt
+_d = web_common.API["grid_xlsx"]({
+    "title": "Opening: A/B [x]", "company": "Demo", "about": [["Rows", "2 of 9 (part of the report)"], ["Search", "=x"]],
+    "columns": [{"label": "Party", "kind": "text", "width": 200}, {"label": "Date", "kind": "date"},
+                {"label": "Amount", "kind": "money"}, {"label": "GP", "kind": "pct"}],
+    "rows": [["=Equal Traders", "2025-04-05", -1234567.5, 12.5], ["B\x01", "", None, None]],
+    "total": ["Total of rows shown", "", -1234567.5, ""]})
+_wb = _ox.load_workbook(_io.BytesIO(_d.data))
+_ws = _wb.worksheets[0]
+assert [c.value for c in _ws[2]] == ["=Equal Traders", _dt.datetime(2025, 4, 5), -1234567.5, 12.5], [c.value for c in _ws[2]]
+assert _ws["A2"].data_type == "s" and _ws["A3"].value == "B" and _ws["A4"].value == "Total of rows shown"
+assert _ws.auto_filter.ref == "A1:D3" and _wb["About"]["B1"].value.startswith("2 of 9") and _wb["About"]["B2"].data_type == "s"
+assert _d.name == "Opening_A_B_[x]_rows_shown_Demo.xlsx", _d.name
+print("Excel of rows shown: OK")
+
 from streamlit.testing.v1 import AppTest
 fails = 0
 at = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=120)

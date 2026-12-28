@@ -17,8 +17,8 @@ export default function Related() {
         <Act kind="main-act" disabled={!sel.length || !f} run={async () => setShown({ ...at, file: f, selected: sel })}>Show report</Act></div>
         {sel.length > 0 && <div className="chips">{sel.map((s) => <button type="button" key={s} title="Remove" onClick={() => setWork(sel.filter((x) => x !== s))}>{s} ✕</button>)}</div>}
         {!d.files.length && <Msg kind="warn">Run the Analysis first; the report reads it. <button type="button" className="link" onClick={() => go('analysis')}>Open Analysis</button></Msg>}</Card>
-      {shown && <Load q={r}>{(x) => x.empty ? <Msg>No data for these parties.</Msg> : <Card title="Report" small="debit = negative, credit = positive" right={<Act run={() => download('related_xlsx', shown)}>⬇ Excel</Act>}>
+      {shown && <Load q={r}>{(x) => x.empty ? <Msg>No data for these parties.</Msg> : <Card title="Related party report" small="debit = negative, credit = positive" right={<Act run={() => download('related_xlsx', shown)}>⬇ Excel</Act>}>
         <Metrics><Metric label="Opening balance" value={rs(x.totals.$OpeningBalance)} /><Metric label="Closing balance" value={rs(x.totals.$ClosingBalance)} /><Metric label="Sales" value={rs(x.totals.Total_Sales)} /><Metric label="Purchases" value={rs(x.totals.Total_Purchases)} /></Metrics>
-        <TGrid t={x.table} search label={(k) => ({ PartyLedgerName: 'Party', $OpeningBalance: 'Opening balance', $ClosingBalance: 'Closing balance' }[k] || k.replaceAll('_', ' '))} /></Card>}</Load>}
+        <TGrid t={x.table} search total label={(k) => ({ PartyLedgerName: 'Party', $OpeningBalance: 'Opening balance', $ClosingBalance: 'Closing balance' }[k] || k.replaceAll('_', ' '))} /></Card>}</Load>}
     </> }}</Load></Page>
 }

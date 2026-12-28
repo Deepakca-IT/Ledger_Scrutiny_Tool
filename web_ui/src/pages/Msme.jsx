@@ -33,7 +33,7 @@ function Master({ d, rows, dirty, setRows, reload }) {
     <Grid cols={[...(d.group ? [{ key: 'Branch', label: 'Branch', w: 150 }] : []), { key: 'Party', label: 'Party', w: 280 }, { key: 'Closing Balance', label: 'Closing balance', kind: 'money', w: 130 }, { key: 'GSTIN', label: 'GSTIN', w: 150 },
       { key: F.reg, label: 'Registered', w: 95, render: S('reg') }, { key: F.cls, label: 'Classification', w: 110, render: S('cls') }, { key: F.type, label: 'Type', w: 125, render: S('type') }, { key: F.agr, label: 'Agreement', w: 95, render: S('agr') },
       { key: F.ud, label: 'Udyam no.', w: 170, render: (r) => <input value={r[F.ud] || ''} onChange={(e) => set(new Set([r.Party]), 'ud', e.target.value)} /> }]}
-      rows={seen} rowKey={(r) => r.Party} sel={sel} onSel={setSel} height={520} search="Search party or GSTIN…" tools={<><Seg value={show} options={['All', 'Not filled']} onChange={setShow} />
+      edit rows={seen} rowKey={(r) => r.Party} sel={sel} onSel={setSel} height={520} search="Search party or GSTIN…" tools={<><Seg value={show} options={['All', 'Not filled']} onChange={setShow} />
         <Pick value={bulk} options={[['reg', 'Registered'], ['cls', 'Classification'], ['type', 'Type'], ['agr', 'Agreement']]} onChange={(v) => { setBulk(v); setBv('') }} /><Pick value={bv} options={list(bulk).map((x) => [x, x || '(blank)'])} onChange={setBv} />
         <Btn disabled={!sel.size} onClick={() => { set(sel, bulk, bv); setSel(new Set()) }}>Apply to ticked</Btn></>} />
   </Card>
