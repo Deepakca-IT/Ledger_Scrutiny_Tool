@@ -57,6 +57,8 @@ Type: filesandordirs; Name: "{app}\update_staging"
 Type: files; Name: "{app}\update_ready.txt"
 ; Replace the embedded Python completely so no old packages remain.
 Type: filesandordirs; Name: "{app}\python"
+; The built screen: its file names change with every build.
+Type: filesandordirs; Name: "{app}\web_dist"
 ; Shortcuts from before the rename to Audit Lite.
 Type: files; Name: "{autodesktop}\{#OldTitle}.lnk"
 Type: filesandordirs; Name: "{userprograms}\{#OldTitle}"
@@ -66,6 +68,7 @@ Type: filesandordirs; Name: "{userprograms}\{#OldTitle}"
 Type: files; Name: "{app}\update_state.json"
 Type: files; Name: "{app}\update_ready.txt"
 Type: filesandordirs; Name: "{app}\update_staging"
+Type: filesandordirs; Name: "{app}\window_profile"
 Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\engines\__pycache__"
 
@@ -73,11 +76,14 @@ Type: filesandordirs; Name: "{app}\engines\__pycache__"
 ; ── App code (every module) ──
 Source: "*.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "engines\*.py"; DestDir: "{app}\engines"; Flags: ignoreversion
+; The screen, built from web_ui (npm run build) before this installer.
+Source: "web_dist\*"; DestDir: "{app}\web_dist"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "tally_tdl\*"; DestDir: "{app}\tally_tdl"; Flags: ignoreversion
 
 ; ── Resources, notes + launchers ────────────────────────────────────────────
 Source: "app.ico";          DestDir: "{app}"; Flags: ignoreversion
 Source: "run.bat";          DestDir: "{app}"; Flags: ignoreversion
+Source: "run_old_ui.bat";   DestDir: "{app}"; Flags: ignoreversion
 Source: "run_app.bat";      DestDir: "{app}"; Flags: ignoreversion
 Source: "LS_Tool.vbs";      DestDir: "{app}"; Flags: ignoreversion
 Source: "splash.html";      DestDir: "{app}"; Flags: ignoreversion
@@ -90,7 +96,7 @@ Source: "LICENSE";          DestDir: "{app}"; Flags: ignoreversion
 ; ── Embedded Python (includes reportlab, pandas, streamlit, etc.) ──────────
 ; Development-only parts are left out: test suites, C headers and build libraries,
 ; pip and its launchers, and Jupyter add-ons. The app never installs packages itself.
-Source: "python\*"; DestDir: "{app}\python"; Excludes: "__pycache__,tests,\include,\libs,\Scripts,\share,\etc,\get-pip.py,\Lib\site-packages\pip,\Lib\site-packages\pip-*.dist-info"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "python\*"; DestDir: "{app}\python"; Excludes: "__pycache__,tests,\include,\libs,\Scripts,\share,\etc,\get-pip.py,\Lib\site-packages\pip,\Lib\site-packages\pip-*.dist-info,\Lib\site-packages\pyodbc*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 ; Shortcuts run the hidden VBS launcher (via wscript) so only the app window

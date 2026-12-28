@@ -43,10 +43,58 @@ SHEET_DESCRIPTIONS = {
 # -------------------------------------------------
 # MAIN PROCESS
 # -------------------------------------------------
+_PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+
+
+def selection_data(csv_paths):
+    """Tables for the Analysis page's "Choose ledgers" pop-up.
+
+    Returns (ledgers, party_tax, parties):
+      ledgers   - Duties & Taxes ledgers: Ledger, Tally group, Debits, Credits
+                  (both positive), Entries
+      party_tax - Duties & Taxes lines by Party and Ledger: Party, Ledger, Amount
+                  (net, credit +)
+      parties   - every party name: Party, PAN, Tally group, Entries (its own lines)
+    """
+    want = ['$Particulars', '$Amount', '$Led_Parent', '$Led_BaseGroup',
+            '$Party_LedName', '$Led_PAN']
+    parts = [pd.read_csv(f, usecols=lambda c: c in want, dtype=str, keep_default_na=False)
+             for f in csv_paths]
+    d = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=want)
+    for c in want:
+        if c not in d.columns:
+            d[c] = ''
+    d['$Amount'] = pd.to_numeric(d['$Amount'], errors='coerce').fillna(0.0)
+    tax = d[d['$Led_BaseGroup'] == 'Duties & Taxes']
+    ledgers = (tax.groupby('$Particulars', sort=True)
+                  .agg(**{'Tally group': ('$Led_Parent', 'first'),
+                          'Debits': ('$Amount', lambda x: -x[x < 0].sum()),
+                          'Credits': ('$Amount', lambda x: x[x > 0].sum()),
+                          'Entries': ('$Amount', 'size')})
+                  .reset_index().rename(columns={'$Particulars': 'Ledger'}))
+    pt = tax[tax['$Party_LedName'] != '']
+    party_tax = (pt.groupby(['$Party_LedName', '$Particulars'])['$Amount'].sum()
+                   .reset_index().rename(columns={'$Party_LedName': 'Party',
+                                                  '$Particulars': 'Ledger',
+                                                  '$Amount': 'Amount'}))
+    names = sorted(set(d['$Party_LedName']) - {''})
+    own = d[d['$Particulars'] == d['$Party_LedName']]
+    pan = (own.assign(_p=own['$Led_PAN'].str.strip().str.upper())
+              .loc[lambda x: x['_p'].str.match(_PAN_RE)]
+              .groupby('$Particulars')['_p'].first())
+    grp = own.groupby('$Particulars')['$Led_Parent'].first()
+    cnt = own.groupby('$Particulars').size()
+    parties = pd.DataFrame({'Party': names})
+    parties['PAN'] = parties['Party'].map(pan).fillna('')
+    parties['Tally group'] = parties['Party'].map(grp).fillna('')
+    parties['Entries'] = parties['Party'].map(cnt).fillna(0).astype(int)
+    return ledgers, party_tax, parties
+
+
 def main(selected_reports: list, input_files: list, winman_file: str,
          company_name: str = None, fy: str = None, selected_expenses: list = None,
          selected_tds_ledgers: list = None, excluded_parties: list = None,
-         selected_gst_ledgers: list = None):
+         selected_gst_ledgers: list = None, without_winman: bool = False):
     try:
         if not selected_reports:
             raise ValueError("No reports selected")
@@ -54,7 +102,8 @@ def main(selected_reports: list, input_files: list, winman_file: str,
             raise ValueError("No input CSV files provided")
         # Winman holds the TDS actually deposited — only the TDS comparison in
         # Final_Merged_Report uses it. GST / Purchase / Sales analyses don't.
-        needs_winman = "Final_Merged_Report" in selected_reports
+        # without_winman: the user chose to run with no deposited figures (all nil).
+        needs_winman = "Final_Merged_Report" in selected_reports and not without_winman
         if needs_winman and not winman_file:
             raise ValueError("No Winman file provided")
 
@@ -131,7 +180,7 @@ def main(selected_reports: list, input_files: list, winman_file: str,
                 data['$Led_BaseGroup'] == 'Duties & Taxes'
             )
 
-            if selected_tds_ledgers:
+            if selected_tds_ledgers is not None:      # [] = none included
                 tds_mask &= data['$Particulars'].isin(selected_tds_ledgers)
 
             if excluded_parties:

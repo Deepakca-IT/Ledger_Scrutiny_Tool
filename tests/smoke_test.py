@@ -149,6 +149,56 @@ assert company_info.default_company_selection(CO, FY, ["Other Co"]) == ["Other C
 paths.config_path(CO, FY, "tally_companies.json").unlink()
 print("company default selection: OK")
 
+# Analysis without Winman = the same reports as an empty Winman template.
+import io, openpyxl, shutil, time
+import tds_engine, viewer_engine, web_common, web_pages  # noqa: F401
+CW = "Winman Test Co"
+paths.ensure_year(CW, FY)
+pd.DataFrame([
+    v("1", "2025-04-05", "Journal", "Audit Fees", -50000, "Indirect Expenses", "Supplier One"),
+    v("1", "2025-04-05", "Journal", "TDS on Fees", 5000, "Duties & Taxes", "Supplier One"),
+    v("1", "2025-04-05", "Journal", "Supplier One", 45000, "Sundry Creditors", "Supplier One"),
+    v("2", "2025-05-05", "Purchase", "Purchases", -9000, "Purchase Accounts", "Supplier One"),
+    v("2", "2025-05-05", "Purchase", "Supplier One", 9000, "Sundry Creditors", "Supplier One"),
+], columns=cols).to_csv(paths.extracted_dir(CW, FY) / "HO_Transactions.csv", index=False)
+(paths.extracted_dir(CW, FY) / "HO_MasterData.csv").write_bytes(
+    (paths.extracted_dir(CO, FY) / "HO_MasterData.csv").read_bytes())
+consolidate_engine.main(CW, FY)
+wb = openpyxl.load_workbook(io.BytesIO(tds_engine.create_winman_template()))
+wb["Deduction"].delete_rows(5)
+empty = TMP / "empty_winman.xlsx"; wb.save(empty)
+trans = [str(x) for x in paths.consolidated_dir(CW, FY).glob("Transactions_*.csv")]
+def run_an(**kw):
+    before = set(paths.analysis_dir(CW, FY).glob("TDS_*.xlsx"))
+    tds_engine.main(["Final_Merged_Report", "Purchase_Analysis", "Sales_Analysis"], trans, company_name=CW, fy=FY,
+                    selected_expenses=["Audit Fees"], selected_tds_ledgers=["TDS on Fees"], **kw)
+    time.sleep(1.1)             # the file name carries the second
+    return (set(paths.analysis_dir(CW, FY).glob("TDS_*.xlsx")) - before).pop()
+a_x, b_x = run_an(winman_file=str(empty)), run_an(winman_file=None, without_winman=True)
+a_s, b_s = (pd.read_excel(x, sheet_name=None, header=None) for x in (a_x, b_x))
+assert list(a_s) == list(b_s)
+for k in a_s:
+    pd.testing.assert_frame_equal(a_s[k], b_s[k], check_dtype=False)
+assert not viewer_engine.has_winman(CW, FY, b_x.name)
+c_x = TMP / "one_winman.xlsx"; c_x.write_bytes(tds_engine.create_winman_template())
+c_x = run_an(winman_file=str(c_x))
+assert viewer_engine.has_winman(CW, FY, c_x.name)
+try:
+    tds_engine.main(["Final_Merged_Report"], trans, None, company_name=CW, fy=FY)
+    raise SystemExit("a TDS run with no file and no choice must stop")
+except ValueError:
+    pass
+exp = viewer_engine.load_all(CW, FY, b_x.name)["expense"]
+assert len(exp) == 1 and exp["TDS Winman"].sum() == 0 and abs(exp["TDS Books"].sum()) == 5000, exp
+web_pages.run_analysis({"company": CW, "fy": FY, "reports": ["tds"], "no_winman": True}, None)
+try:
+    web_pages.run_analysis({"company": CW, "fy": FY, "reports": ["tds"]}, None)
+    raise SystemExit("the page must ask for the Winman file")
+except web_common.UserError as e:
+    assert "Winman" in str(e)
+shutil.rmtree(paths.BASE / CW)
+print("analysis without Winman: OK")
+
 from streamlit.testing.v1 import AppTest
 fails = 0
 at = AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=120)
@@ -234,34 +284,17 @@ et_ok = "Private Limited Company" in top() and not at.exception
 fails += not et_ok
 print(f"entity type label: {'OK' if et_ok else 'missing'}")
 
-# Group concern: "All branches at once" lists the open companies; untick the group one.
+# Group concern: list the open companies; the group company starts unticked (Tally faked).
 from engines import extract_engine
-calls = []
-extract_engine.main_multi = lambda co, fy, picks, replace_existing=True: (
-    calls.append(picks) or {"seconds": 1.0, "warnings": [],
-                            "branches": [(p, p, 10, 5) for p in picks]})
 fs_engine.set_is_group(CO, True)
-at.session_state["tally_connected"] = True
-at.session_state["tally_info"] = {"companies": ["Grp (25-26)", "Grp, East", "Grp, West"]}
 at.session_state["nav_page"] = "extract"
 at.run()
-at.radio(key="extract_method").set_value("ODBC (older)").run()
-at.multiselect(key="multi_companies").set_value(["Grp, East", "Grp, West"]).run()
-at.button(key="btn_extract_multi").click().run()
-ex = [e.message for e in at.exception]
-fails += bool(ex)
-ok_multi = calls == [["Grp, East", "Grp, West"]] and not ex
-fails += not ok_multi
-print(f"group concern multi-extract: {'OK' if ok_multi else (calls, ex)}")
-
-# Same through the recommended XML method (Tally faked).
 from engines import tally_xml
 xcalls = []
 tally_xml.list_companies = lambda: ["Grp (25-26) Group", "Grp, East", "Grp, West"]
 extract_engine.main_xml = lambda co, fy, picks, concern_type="", replace_existing=True, \
     progress=None, days=None, upto=None: (xcalls.append((picks, concern_type)) or {
         "seconds": 1.0, "warnings": [], "branches": [(p_, p_, 10, 5) for p_ in picks]})
-at.radio(key="extract_method").set_value("Tally XML (recommended)").run()
 at.button(key="btn_xml_list").click().run()
 _xdef_ok = at.multiselect(key="xml_pick_multi").value == ["Grp, East", "Grp, West"]
 at.button(key="btn_extract_xml").click().run()

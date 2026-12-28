@@ -175,6 +175,27 @@ def filter_branch(df, branch):
     return df[df["Branch"] == branch]
 
 
+def branch_key(name):
+    """Branch name without the year tag, so the same branch matches across years
+    ('X, Bangalore (2025-26) -' and 'X, Bangalore (2026-27)' -> 'x, bangalore')."""
+    import re
+    s = re.sub(r"\(\s*\d{4}\s*-\s*\d{2,4}\s*\)", " ", str(name or ""))
+    return re.sub(r"\s+", " ", s).strip(" -").strip().lower()
+
+
+def filter_branch_like(df, branch):
+    """filter_branch for another year: matches the branch by branch_key."""
+    if df is None or df.empty or not branch or branch == "All branches":
+        return df
+    return df[df["Branch"].map(branch_key) == branch_key(branch)]
+
+
+def branch_like(names, branch):
+    """The branch name in another year's list matching `branch`, or None."""
+    k = branch_key(branch)
+    return next((n for n in names if branch_key(n) == k), None)
+
+
 def branches(lines):
     if lines is None or lines.empty:
         return []
@@ -321,48 +342,64 @@ def sales_by_month(lines, fy):
     return _sales_lines(lines).groupby("Month")["Amount"].sum().reindex(fy_months(fy)).fillna(0.0)
 
 
-def top_customers(lines, months, n=10):
-    """DataFrame Customer, Sales, Share % (party of the sales voucher)."""
-    s = _sales_lines(lines)
-    s = s[s["Month"].isin(months)]
-    if s.empty:
-        return pd.DataFrame(columns=["Customer", "Sales", "Share %"])
-    g = s.assign(Customer=s["$Party_LedName"].replace("", "(no party)")) \
-        .groupby("Customer")["Amount"].sum().sort_values(ascending=False)
-    tot = g.sum()
-    out = g.head(n).reset_index().rename(columns={"Amount": "Sales"})
-    out["Share %"] = (out["Sales"] / tot * 100) if tot else 0.0
+def _pan(col):
+    """Upper-case PAN, or '' when blank / not in PAN format (AAAAA9999A)."""
+    p = col.fillna("").astype(str).str.strip().str.upper()
+    return p.where(p.str.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]"), "")
+
+
+def pan_map(*masters):
+    """{ledger name: PAN} from the masters of one or more years (first year wins), so
+    a customer keeps one identity even if its PAN is recorded in one year only."""
+    out = {}
+    for m in masters:
+        if m is None or m.empty or "$PAN" not in m.columns:
+            continue
+        p = _pan(m["$PAN"])
+        for n, v in zip(m["$Name"].fillna("").astype(str).str.strip(), p):
+            if n and v:
+                out.setdefault(n, v)
     return out
 
 
-def concentration(lines, months, k=5):
+def customer_sales(lines, months, pans=None):
+    """Net sales per customer for the months, largest first. Index = PAN, or the
+    party name when there is no PAN (maintainer's rule). Customer = the group's
+    biggest-selling name, with "(+n more)" when several ledgers share the PAN."""
     s = _sales_lines(lines)
     s = s[s["Month"].isin(months)]
-    g = s.groupby("$Party_LedName")["Amount"].sum().sort_values(ascending=False)
-    tot = g.sum()
-    return float(g.head(k).sum() / tot * 100) if tot else 0.0
+    if s.empty:
+        return pd.DataFrame(columns=["Customer", "Sales"])
+    name = s["$Party_LedName"].replace("", "(no party)")
+    pan = _pan(s["$Led_PAN"]) if "$Led_PAN" in s.columns else pd.Series("", index=s.index)
+    pan = pan.where(pan != "", name.map(pans or {}).fillna(""))
+    g = pd.DataFrame({"key": pan.where(pan != "", name), "name": name, "Sales": s["Amount"]}) \
+        .groupby(["key", "name"], as_index=False)["Sales"].sum() \
+        .sort_values("Sales", ascending=False)
+    grp = g.groupby("key", sort=False)
+    n = grp["name"].size()
+    out = pd.DataFrame({"Customer": grp["name"].first(), "Sales": grp["Sales"].sum()})
+    out["Customer"] += n.map(lambda k: f"  (+{k - 1} more)" if k > 1 else "")
+    return out.sort_values("Sales", ascending=False)
 
 
-def new_and_lost_customers(lines, py_lines, months):
-    """(new, lost) customer DataFrames vs the same months last year. None when
-    there is no previous-year data."""
-    if py_lines is None or py_lines.empty:
-        return None, None
-    cy = _sales_lines(lines)
-    cy = cy[cy["Month"].isin(months)].groupby("$Party_LedName")["Amount"].sum()
-    py = _sales_lines(py_lines)
-    py = py[py["Month"].isin(same_months_last_year(months))].groupby("$Party_LedName")["Amount"].sum()
-    new = cy[~cy.index.isin(py.index)].sort_values(ascending=False)
-    lost = py[~py.index.isin(cy.index)].sort_values(ascending=False)
-    return (new.reset_index().rename(columns={"$Party_LedName": "Customer", "Amount": "Sales this year"}),
-            lost.reset_index().rename(columns={"$Party_LedName": "Customer", "Amount": "Sales last year"}))
+def top_customers(cust, n=10):
+    """Customer, Sales, Share % of the largest n (cust = customer_sales())."""
+    tot = float(cust["Sales"].sum())
+    out = cust.head(n).reset_index(drop=True)
+    out["Share %"] = out["Sales"] / tot * 100 if tot else 0.0
+    return out
 
 
-def sales_by_ledger(lines, months):
-    s = _sales_lines(lines)
-    s = s[s["Month"].isin(months)]
-    return s.groupby("$Particulars")["Amount"].sum().sort_values(ascending=False) \
-        .reset_index().rename(columns={"$Particulars": "Sales ledger", "Amount": "Sales"})
+def new_and_lost_customers(cust, py_cust):
+    """(new, lost): customers of this period not sold to in the same months last
+    year, and the reverse, matched by PAN (or name). Sold to = net sales above zero,
+    so a customer with only credit notes counts as not sold to (maintainer's rule)."""
+    cust, py_cust = cust[cust["Sales"] > 0.005], py_cust[py_cust["Sales"] > 0.005]
+    new = cust[~cust.index.isin(py_cust.index)].reset_index(drop=True)
+    lost = py_cust[~py_cust.index.isin(cust.index)].reset_index(drop=True)
+    return (new.rename(columns={"Sales": "Sales this year"}),
+            lost.rename(columns={"Sales": "Sales last year"}))
 
 
 # ── Expenses ─────────────────────────────────────────────────────────────────
@@ -442,3 +479,314 @@ def vouchers(lines, months=None, ledger=None, party=None, group=None):
     out["Date"] = out["Date"].dt.strftime("%d-%m-%Y")
     return out.rename(columns={"$VoucherTypeName": "Voucher type", "$VoucherNumber": "Voucher no",
                                "$Particulars": "Ledger", "$Party_LedName": "Party"})
+
+
+# ── Executive summary (CFO view) ─────────────────────────────────────────────
+# The maintainer nominates the ledgers used for EBITDA (interest, depreciation,
+# income tax booked in P&L) and the groups that make up borrowings. Stored per
+# year in config/dashboard_map.json; a year without its own file uses the
+# newest earlier year's (ledger names carry across years).
+MAP_FILE = "dashboard_map.json"
+# borrowing_ledgers = extra ledgers outside the picked groups; borrowing_excluded =
+# ledgers inside a picked group that are not loans.
+MAP_KEYS = ("interest", "depreciation", "tax", "borrowing_groups",
+            "borrowing_ledgers", "borrowing_excluded")
+DEFAULT_BORROWING_GROUPS = ("Loans (Liability)", "Bank OD A/c", "Bank OD Accounts",
+                            "Secured Loans", "Unsecured Loans")
+CASH_BANK = (CASH, "Bank Accounts")      # overdrafts count as borrowings here
+
+
+def load_map(company, fy):
+    """{interest, depreciation, tax: [ledger names], borrowing_groups: [groups],
+    _from: fy the mapping was saved in ('' = not mapped yet)}."""
+    import json
+    out = {k: [] for k in MAP_KEYS}
+    out["borrowing_groups"] = list(DEFAULT_BORROWING_GROUPS)
+    out["_from"] = ""
+    years = [fy] + [y for y in paths.list_years(company) if y < str(fy).strip()]
+    for y in years:
+        p = paths.config_path(company, y, MAP_FILE)
+        if p.exists():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            for k in MAP_KEYS:
+                if isinstance(d.get(k), list):
+                    out[k] = [str(x) for x in d[k]]
+            out["_from"] = y
+            break
+    seen = set()                       # one ledger = one type, never added back twice
+    for k in ("interest", "depreciation", "tax"):
+        out[k] = [x for x in dict.fromkeys(out[k]) if x not in seen]
+        seen.update(out[k])
+    return out
+
+
+def save_map(company, fy, mapping):
+    paths.atomic_write_json(paths.config_path(company, fy, MAP_FILE),
+                            {k: list(mapping.get(k, [])) for k in MAP_KEYS})
+
+
+def pl_ledgers(master):
+    """Names of P&L ledgers (for the interest / depreciation / tax pickers)."""
+    if master is None or master.empty:
+        return []
+    pg = master["$_PrimaryGroup"]
+    nat = master["$Nature_Led"].astype(str).str.strip() if "$Nature_Led" in master.columns \
+        else pd.Series("", index=master.index)
+    m = master[(nat == "PL") | pg.isin(STANDARD_PL)]
+    return sorted(set(m["$Name"].dropna().astype(str).str.strip()) - {""})
+
+
+def mapping_ledgers(lines, master):
+    """P&L ledgers for the mapping pop-up: Ledger, Tally group, Amount (net of the
+    extracted period, debit positive), by name."""
+    names = pl_ledgers(master)
+    if not names:
+        return pd.DataFrame(columns=["Ledger", "Tally group", "Amount"])
+    par = "$Parent" if "$Parent" in master.columns else "$_PrimaryGroup"
+    m = master.assign(_n=master["$Name"].fillna("").astype(str).str.strip())
+    grp = m.drop_duplicates("_n").set_index("_n")[par].fillna("").astype(str)
+    amt = -lines.groupby("$Particulars")["Amount"].sum() if not lines.empty else pd.Series(dtype=float)
+    return pd.DataFrame({"Ledger": names, "Tally group": [grp.get(n, "") for n in names],
+                         "Amount": [float(amt.get(n, 0.0)) for n in names]})
+
+
+def mapping_groups(master):
+    """Balance-sheet groups for the borrowings picker: Group, Ledgers, Closing
+    (Tally sign: credit positive)."""
+    if master is None or master.empty:
+        return pd.DataFrame(columns=["Group", "Ledgers", "Closing"])
+    nat = master["$Nature_Led"].astype(str).str.strip() if "$Nature_Led" in master.columns \
+        else pd.Series("", index=master.index)
+    m = master[(nat != "PL") & ~master["$_PrimaryGroup"].isin(STANDARD_PL)
+               & (master["$_PrimaryGroup"] != "")]
+    g = m.groupby("$_PrimaryGroup").agg(Ledgers=("$Name", "nunique"),
+                                        Closing=("$ClosingBalance", "sum"))
+    return g.reset_index().rename(columns={"$_PrimaryGroup": "Group"})
+
+
+def balance_ledgers(master):
+    """Balance-sheet ledgers for the borrowings picker: Ledger, Group, Closing (credit
+    positive; same-named ledgers of several branches added up)."""
+    if master is None or master.empty:
+        return pd.DataFrame(columns=["Ledger", "Group", "Closing"])
+    m = master[master["$_PrimaryGroup"].isin(mapping_groups(master)["Group"])]
+    m = m.assign(Ledger=m["$Name"].fillna("").astype(str).str.strip(), Group=m["$_PrimaryGroup"])
+    return m.groupby(["Ledger", "Group"], as_index=False)["$ClosingBalance"].sum() \
+        .rename(columns={"$ClosingBalance": "Closing"})
+
+
+def is_borrowing(names, groups, mapping):
+    """True per ledger: added by name, or in a picked group and not left out."""
+    n = names.fillna("").astype(str).str.strip()
+    return n.isin(mapping.get("borrowing_ledgers") or []) | (
+        groups.isin(mapping.get("borrowing_groups") or [])
+        & ~n.isin(mapping.get("borrowing_excluded") or []))
+
+
+def borrowing_balances(lines, master, fy, mapping):
+    """{YYYY-MM: borrowings at month end}, credit positive (see month_end_balances)."""
+    ms = fy_months(fy)
+    op = float(master.loc[is_borrowing(master["$Name"], master["$_PrimaryGroup"], mapping),
+                          "$OpeningBalance"].sum()) if not master.empty else 0.0
+    mv = lines[is_borrowing(lines["$Particulars"], lines["$Led_BaseGroup"], mapping)] \
+        .groupby("Month")["Amount"].sum().reindex(ms).fillna(0.0)
+    return (op + mv.cumsum()).to_dict()
+
+
+def _days_in(months):
+    import calendar
+    return sum(calendar.monthrange(int(m[:4]), int(m[5:]))[1] for m in months)
+
+
+def _ledger_spend(lines, months, names):
+    """Expense booked on the named ledgers in the months (positive = expense)."""
+    if not names or lines is None or lines.empty:
+        return 0.0
+    v = lines[lines["Month"].isin(months) & lines["$Particulars"].isin(names)]
+    return float(-v["Amount"].sum())
+
+
+def year_data(lines, master, fy, stock=None, opening_stock=0.0, available=None):
+    """Bundle one year's data for summary(). available = months with data
+    (defaults to the whole year)."""
+    ok = lines is not None and not lines.empty
+    return {"lines": lines, "master": master, "fy": fy, "stock": stock or {},
+            "opening_stock": float(opening_stock or 0.0), "ok": ok,
+            "available": list(available) if available else fy_months(fy),
+            "pl": pl_monthly(lines, fy, stock, opening_stock, custom_groups(master)) if ok else None}
+
+
+def measures(yd, months, mapping):
+    """Executive-summary figures of one year for the given months (flows summed,
+    balances at the last month's end). {} when the year has no data."""
+    if not yd or not yd.get("ok"):
+        return {}
+    ms = [m for m in months if m in yd["available"]]
+    if not ms:
+        return {}
+    pl, L, M, fy = yd["pl"], yd["lines"], yd["master"], yd["fy"]
+    f = pl[ms]
+    sales = float(f.loc["Sales"].sum())
+    purch = float(f.loc["Purchases"].sum())
+    gp = float(f.loc["Gross profit"].sum())
+    net = float(f.loc["Net profit"].sum())
+    interest = _ledger_spend(L, ms, mapping.get("interest"))
+    dep = _ledger_spend(L, ms, mapping.get("depreciation"))
+    tax = _ledger_spend(L, ms, mapping.get("tax"))
+    ebitda = net + interest + dep + tax
+    last = ms[-1]
+    # A bank account the user counts as a borrowing is not cash as well.
+    cash_l = L[L["$Led_BaseGroup"].isin(CASH_BANK)
+               & ~is_borrowing(L["$Particulars"], L["$Led_BaseGroup"], mapping)]
+    cash_m = M if M.empty else M[~is_borrowing(M["$Name"], M["$_PrimaryGroup"], mapping)]
+    cb = -month_end_balances(cash_l, cash_m, fy, CASH_BANK).get(last, 0.0)
+    bor = borrowing_balances(L, M, fy, mapping).get(last, 0.0)
+    dr = -month_end_balances(L, M, fy, (DEBTORS,)).get(last, 0.0)
+    cr = month_end_balances(L, M, fy, (CREDITORS,)).get(last, 0.0)
+    days = _days_in(ms)
+
+    def pct(a, b):
+        return a / b * 100 if b else float("nan")
+
+    return {"Sales": sales, "Gross profit": gp, "GP %": pct(gp, sales),
+            "EBITDA": ebitda, "EBITDA %": pct(ebitda, sales),
+            "Net profit": net, "NP %": pct(net, sales),
+            "Cash & bank": cb, "Borrowings": bor,
+            "Debtors": dr, "Debtor days": dr / sales * days if sales > 0 else float("nan"),
+            "Creditors": cr, "Creditor days": cr / purch * days if purch > 0 else float("nan"),
+            "Interest": interest, "Depreciation": dep, "Tax": tax,
+            "_last": last, "_months": ms, "_complete": len(ms) == len(months)}
+
+
+# Tile order and how each figure is judged (auto colours).
+SUMMARY_TILES = [
+    ("Sales", "amount", "up"), ("Gross profit", "amount", "up"), ("GP %", "pct", "up"),
+    ("EBITDA", "amount", "up"), ("EBITDA %", "pct", "up"),
+    ("Net profit", "amount", "up"), ("NP %", "pct", "up"),
+    ("Cash & bank", "amount", "cash"), ("Borrowings", "amount", "down"),
+    ("Debtors", "amount", None), ("Debtor days", "days", "days"),
+    ("Creditors", "amount", None), ("Creditor days", "days", None),
+]
+
+
+def rag(name, cur, prev, judge):
+    """'green' | 'amber' | 'red' | '' — automatic, against the same months last year.
+    Sales and profits: up = green, down up to 10% = amber, more = red; a loss is red.
+    Margins: up = green, down up to 2 points = amber, more = red.
+    Cash: up = green, down up to 20% = amber. Borrowings: down = green, up to 10% = amber.
+    Debtor days: fewer = green, up to 10 more days = amber, more = red."""
+    import math
+    if judge is None or cur is None or prev is None:
+        return ""
+    if any(isinstance(x, float) and math.isnan(x) for x in (cur, prev)):
+        return ""
+    if name in ("EBITDA", "Net profit") and cur < 0:
+        return "red"
+    if judge == "up":
+        if name.endswith("%"):
+            d = cur - prev
+            return "green" if d >= 0 else "amber" if d >= -2 else "red"
+        if prev <= 0:
+            return "green" if cur >= prev else "red"
+        ch = (cur - prev) / prev * 100
+        return "green" if ch >= 0 else "amber" if ch >= -10 else "red"
+    if judge == "cash":
+        if prev <= 0:
+            return "green" if cur >= prev else "red"
+        ch = (cur - prev) / prev * 100
+        return "green" if ch >= 0 else "amber" if ch >= -20 else "red"
+    if judge == "down":
+        if prev <= 0:
+            return "green" if cur <= prev else "amber"
+        ch = (cur - prev) / prev * 100
+        return "green" if ch <= 0 else "amber" if ch <= 10 else "red"
+    if judge == "days":
+        d = cur - prev
+        return "green" if d <= 0 else "amber" if d <= 10 else "red"
+    return ""
+
+
+def summary(cur, months, mapping, prev=None, prev2=None):
+    """Rows for the executive summary: one per tile with this period, the same
+    months of last year / two years back, and the full previous years.
+    cur / prev / prev2 = year_data(...)."""
+    ly_ms = same_months_last_year(months)
+    l2_ms = same_months_last_year(ly_ms)
+    c = measures(cur, months, mapping)
+    lt = c["_last"] if c else None
+    latest = measures(cur, [lt], mapping) if lt and len(c["_months"]) > 1 else {}
+    ly = measures(prev, ly_ms, mapping)
+    lyf = measures(prev, fy_months(prev["fy"]), mapping) if prev and prev.get("ok") else {}
+    l2 = measures(prev2, l2_ms, mapping)
+    l2f = measures(prev2, fy_months(prev2["fy"]), mapping) if prev2 and prev2.get("ok") else {}
+    rows = []
+    for name, kind, judge in SUMMARY_TILES:
+        cv = c.get(name)
+        rows.append({"name": name, "kind": kind, "cur": cv,
+                     "latest": latest.get(name) if kind == "amount" and judge in ("up",) else None,
+                     "ly": ly.get(name), "ly_full": lyf.get(name),
+                     "ly2": l2.get(name), "ly2_full": l2f.get(name),
+                     "rag": rag(name, cv, ly.get(name), judge)})
+    meta = {"last": lt, "ly_complete": ly.get("_complete", False) if ly else False,
+            "ly_full_months": len(lyf.get("_months", [])) if lyf else 0,
+            "ly2_full_months": len(l2f.get("_months", [])) if l2f else 0,
+            "mapped": bool(mapping.get("interest") or mapping.get("depreciation")
+                           or mapping.get("tax"))}
+    return rows, meta
+
+
+def expense_comparison(cur, months, prev=None, prev2=None, by="Ledger"):
+    """Direct + indirect expenses (positive = expense) for the period against the
+    same months last year, last year in full and (optionally) two years back.
+    by = 'Ledger' | 'Group' (the ledger's immediate parent group).
+    Colour: expense growing faster than sales by more than 10 points = red,
+    up to 10 points faster = amber, otherwise green."""
+    ly_ms = same_months_last_year(months)
+    l2_ms = same_months_last_year(ly_ms)
+    key = "$Particulars" if by == "Ledger" else "$Led_Parent"
+
+    def spend(yd, ms):
+        if not yd or not yd.get("ok"):
+            return None, 0.0
+        ms = [m for m in ms if m in yd["available"]]
+        L = yd["lines"]
+        e = L[L["Month"].isin(ms) & L["$Led_BaseGroup"].isin(EXPENSE_GROUPS)]
+        g = e.groupby(["$Led_BaseGroup", key])["Amount"].sum() * -1
+        s = float(L[L["Month"].isin(ms) & (L["$Led_BaseGroup"] == SALES)]["Amount"].sum())
+        return g, s
+
+    c, cs = spend(cur, months)
+    if c is None:
+        return pd.DataFrame(), {}
+    cols = {"This period": c}
+    sales = {"This period": cs}
+    if prev and prev.get("ok"):
+        cols["Same months last year"], sales["Same months last year"] = spend(prev, ly_ms)
+        cols["Last year (full)"], sales["Last year (full)"] = spend(prev, fy_months(prev["fy"]))
+    if prev2 and prev2.get("ok"):
+        cols["Same months 2 years back"], sales["Same months 2 years back"] = spend(prev2, l2_ms)
+        cols["2 years back (full)"], sales["2 years back (full)"] = spend(prev2, fy_months(prev2["fy"]))
+    df = pd.DataFrame(cols).fillna(0.0)
+    df = df[(df.abs() > 0.5).any(axis=1)]
+    df.index.names = ["Group", "Expense"]
+    df = df.reset_index()
+    df["Group"] = df["Group"].map({DIRX: "Direct", INDX: "Indirect"}).fillna(df["Group"])
+    if "Same months last year" in df.columns:
+        ly = df["Same months last year"]
+        df["Change"] = df["This period"] - ly
+        df["Change %"] = (df["Change"] / ly.where(ly != 0) * 100)
+        s_ly = sales.get("Same months last year") or 0.0
+        s_gr = (cs - s_ly) / s_ly * 100 if s_ly else float("nan")
+
+        def colour(r):
+            if not r["Same months last year"] or pd.isna(r["Change %"]):
+                return "red" if r["This period"] > 0 and not r["Same months last year"] else ""
+            gap = r["Change %"] - (0 if pd.isna(s_gr) else s_gr)
+            return "green" if gap <= 0 else "amber" if gap <= 10 else "red"
+        df["rag"] = df.apply(colour, axis=1)
+    for k, s in sales.items():
+        df[f"% of sales: {k}"] = df[k] / s * 100 if s else float("nan")
+    return df.sort_values("This period", ascending=False).reset_index(drop=True), sales

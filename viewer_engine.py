@@ -98,6 +98,15 @@ def load_analysis(company_name: str, fy: str, file_name: str) -> pd.DataFrame:
 
     return df
     
+def has_winman(company_name: str, fy: str, file_name: str) -> bool:
+    """False when the analysis was run without Winman (no deposited figures in it)."""
+    try:
+        return not pd.read_excel(paths.analysis_dir(company_name, fy) / file_name,
+                                 sheet_name="Winman_TDS_Register", nrows=1).empty
+    except Exception:
+        return True
+
+
 def load_all(company_name: str, fy: str, file_name: str) -> dict:
     """
     Loads all three sheets from analysis file.
@@ -155,6 +164,12 @@ def load_all(company_name: str, fy: str, file_name: str) -> dict:
         sal.columns = [str(c).strip() for c in sal.columns]
         for col in sal.select_dtypes(include='number').columns:
             sal[col] = pd.to_numeric(sal[col], errors='coerce').fillna(0)
+        # Net Sales = all voucher-type columns together (Sales + Credit Note + any
+        # other voucher on sales ledgers). Credit notes are stored negative, so
+        # the plain sum is Sales - Credit Notes.
+        _vch = [c for c in sal.columns if c not in ('PartyLedgerName', '$Led_PAN', 'Net Sales')]
+        if _vch:
+            sal['Net Sales'] = sal[_vch].apply(pd.to_numeric, errors='coerce').fillna(0).sum(axis=1)
         result['sales'] = sal
     except Exception as e:
         print(f"DEBUG sales error: {e}")

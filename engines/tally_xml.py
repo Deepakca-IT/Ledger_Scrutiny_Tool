@@ -1,14 +1,13 @@
-"""Read data from Tally over XML/HTTP (same port as ODBC, 9400), in small batches.
+"""Read data from Tally over XML/HTTP (port 9400), in small batches.
 
-Why: ODBC makes Tally build a whole table in memory before sending a row, which
-runs out of memory on large companies. Here every request names the company and
+This replaced ODBC (removed 2026-12-22), which ran out of memory on large companies
+because Tally built the whole table before sending a row. Here every request names the company and
 a date range (one month), so Tally only ever prepares one batch, and the TDL
 travels inside the request: no TDL file has to be loaded in Tally, and Tally's
 own period setting does not matter.
 
-Every function returns a DataFrame with the SAME column names the ODBC path
-produces, so extract_engine processes both identically. Read-only.
-Verified 01-12-2026 against ODBC DB_Mini: identical in all 14 columns; a
+Every function returns a DataFrame with the column names extract_engine expects.
+Read-only. Verified 01-12-2026 against the old ODBC extraction: identical in all 14 columns; a
 53,100-line company-year in 32 s in 12 monthly batches.
 """
 import html
@@ -127,7 +126,7 @@ def iso_date(s):
     return ""
 
 
-# Signed amount: debit negative, credit positive (as ODBC). The IsDebit / NumValue
+# Signed amount: debit negative, credit positive. The IsDebit / NumValue
 # functions only work on a COMPUTED copy of the amount (tested on live Tally).
 def _signed(m):
     return f"if $$IsDebit:{m} then -$$NumValue:{m} else $$NumValue:{m}"
@@ -199,11 +198,11 @@ def voucher_lines(company, d_from, d_to):
     df = _query(_TXN_FIELDS, "LSXLines", _TXN_COLLS, TXN_COLS, company, d_from, d_to)
     df['$Date'] = df['$Date'].map(iso_date)
     df['$Amount'] = df['$Amount'].map(num)
-    df['$VoucherId'] = pd.to_numeric(df['$VoucherId'], errors='coerce').astype(float)  # as ODBC
+    df['$VoucherId'] = pd.to_numeric(df['$VoucherId'], errors='coerce').astype(float)
     return df
 
 
-# ── Ledger master (same columns as the ODBC Ledger table read) ───────────────
+# ── Ledger master ───────────────
 LEDGER_COLS = ['$Name', '$_PrimaryGroup', '$Parent', '$OpeningBalance', '$ClosingBalance',
                '$_PrevYearBalance', '$_PartyGSTIN1', '$PAN']
 _LED_COMPUTES = ["OpAmt : $OpeningBalance", "ClAmt : $ClosingBalance",

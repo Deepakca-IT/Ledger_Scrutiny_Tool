@@ -1,25 +1,19 @@
-"""
-app_launch.py — desktop-style launcher for LS Tool.
+"""Desktop-style launcher for Audit Lite (used by the installed shortcut).
 
-Starts the Streamlit server on a FREE port (headless, no auto-opened browser),
-opens it in a chromeless Edge/Chrome "app" window, then blocks. When the user
-closes that window the launcher shuts the server down — so the whole thing opens
-and closes like a single application.
+Starts web_server.py hidden, opens the screen in its own Edge/Chrome window and stops
+the server when that window is closed, so it behaves like one application. A second
+click opens another window of the same running app. Launched by LS_Tool.vbs -> run_app.bat.
 
-Multiple independent instances are allowed: each launch grabs its own free port
-and its own throwaway browser profile, so a second click just starts another one.
-
-Launched hidden by LS_Tool.vbs -> run_app.bat, so no console window is visible.
-Teardown uses taskkill /T to also stop any child processes Streamlit spawned.
+The window keeps its own browser profile (window_profile/), so the last company and the
+panel choices are remembered. The old Streamlit screen is run_old_ui.bat.
 """
 import os
-import time
-import socket
 import shutil
-import tempfile
+import socket
 import subprocess
-import urllib.request
+import time
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,15 +21,8 @@ os.chdir(HERE)
 
 CREATE_NO_WINDOW = 0x08000000
 PY = os.path.join(HERE, "python", "python.exe")
-
-
-def _free_port():
-    """Ask the OS for an unused loopback port (supports multiple instances)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+PROFILE = os.path.join(HERE, "window_profile")
+PORT = 8620                     # web_server.PORT; fixed, because the browser remembers per address
 
 
 def _find_browser():
@@ -55,70 +42,64 @@ def _find_browser():
     return None
 
 
-def _wait_healthy(port, timeout=90):
-    """Poll Streamlit's health endpoint until it responds 'ok' (or timeout)."""
-    deadline = time.time() + timeout
-    paths = (f"http://127.0.0.1:{port}/_stcore/health",
-             f"http://127.0.0.1:{port}/healthz")
-    while time.time() < deadline:
-        for url in paths:
-            try:
-                with urllib.request.urlopen(url, timeout=2) as r:
-                    if r.status == 200 and r.read().strip() == b"ok":
-                        return True
-            except Exception:
-                pass
-        time.sleep(0.4)
-    return False
+# Kept here, not imported from web_server: that would load pandas before the window opens.
+def _free(port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def _is_ours(port):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+            return r.read() == b"audit-lite"
+    except Exception:
+        return False
+
+
+def _open_window(browser, url):
+    """Show splash.html at once; it moves to the app as soon as the server answers."""
+    splash = Path(HERE, "splash.html").as_uri() + "#" + urllib.parse.quote(url, safe="")
+    return subprocess.Popen(
+        [browser, f"--app={splash}", f"--user-data-dir={PROFILE}", "--no-first-run",
+         "--no-default-browser-check", "--disable-background-mode"])
 
 
 def main():
-    port = _free_port()
+    browser = _find_browser()
+    port = PORT
+    while not _free(port):
+        if _is_ours(port):              # already open: just another window
+            url = f"http://127.0.0.1:{port}"
+            if browser:
+                _open_window(browser, url)
+            else:
+                import webbrowser
+                webbrowser.open(url)
+            return
+        port += 1
     url = f"http://127.0.0.1:{port}"
-    profile = os.path.join(tempfile.gettempdir(), f"lstool_edge_{port}")
-
-    server = subprocess.Popen(
-        [PY, "-m", "streamlit", "run", "streamlit_app.py",
-         "--server.port", str(port),
-         "--server.address", "127.0.0.1",
-         "--server.headless", "true",
-         "--browser.gatherUsageStats", "false",
-         "--client.toolbarMode", "minimal",
-         # Brand blue instead of Streamlit's default red for radios, checkboxes,
-         # chips and sliders (a .streamlit/config.toml would not reach updates).
-         "--theme.primaryColor", "#2F54EB"],
-        cwd=HERE, creationflags=CREATE_NO_WINDOW)
-
+    server = subprocess.Popen([PY, "web_server.py", "--port", str(port), "--no-browser"],
+                              cwd=HERE, creationflags=CREATE_NO_WINDOW)
     try:
-        browser = _find_browser()
         if browser:
-            # Open the window INSTANTLY at splash.html (a spinner) — it polls the
-            # server and redirects itself to the app the moment it's ready, so
-            # there's no blank gap during the ~3-5s boot. The target URL rides in
-            # the hash. A unique --user-data-dir forces a fresh, trackable browser
-            # process (otherwise Edge hands off to an existing window and returns
-            # immediately, breaking the close-detection).
-            splash = (Path(HERE, "splash.html").as_uri()
-                      + "#" + urllib.parse.quote(url, safe=""))
-            win = subprocess.Popen(
-                [browser, f"--app={splash}", f"--user-data-dir={profile}",
-                 "--no-first-run", "--no-default-browser-check"])
-            win.wait()                     # blocks until the app window closes
+            _open_window(browser, url).wait()      # until the last window is closed
         else:
-            # No Chromium browser found: degrade to the default browser (no
-            # splash, no close-detection — server ends when the process is killed).
-            _wait_healthy(port)
+            # No Edge or Chrome: use the default browser. The server then runs until sign-out.
+            for _ in range(200):
+                if _is_ours(port):
+                    break
+                time.sleep(0.4)
             import webbrowser
             webbrowser.open(url)
             server.wait()
     finally:
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(server.pid)],
-                           creationflags=CREATE_NO_WINDOW,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
-        shutil.rmtree(profile, ignore_errors=True)
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(server.pid)],
+                       creationflags=CREATE_NO_WINDOW,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":

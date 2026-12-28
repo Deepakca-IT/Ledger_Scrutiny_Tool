@@ -7,8 +7,8 @@ if exist update_ready.txt (
     del /q update_ready.txt
   )
 )
-rem toolbarMode=minimal hides the developer toolbar and disables the R / C
-rem keyboard shortcuts (Rerun / Clear-cache) so Ctrl+C copies normally.
-rem theme.primaryColor = brand blue instead of Streamlit's default red.
-python\python.exe -m streamlit run streamlit_app.py --client.toolbarMode=minimal --theme.primaryColor=#2F54EB
+rem Audit Lite: a small Python server that shows the screen in the browser.
+rem The old screen is in run_old_ui.bat.
+title Audit Lite
+python\python.exe web_server.py %*
 pause

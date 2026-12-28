@@ -77,7 +77,8 @@ make_release("1.2.0", {"version.txt": "1.2.0\n"}, req_hash="different")
 check(updater.stage_update(updater.check_for_update(force=True))["status"] == "installer_required",
       "new packages need the installer")
 
-make_release("1.2.0", {"version.txt": "1.2.0\n", "streamlit_app.py": "NEW\n", "engines/x.py": "E\n"})
+make_release("1.2.0", {"version.txt": "1.2.0\n", "streamlit_app.py": "NEW\n", "engines/x.py": "E\n",
+                       **{f.relative_to(ROOT).as_posix(): f.read_bytes() for f in (ROOT / "web_dist").rglob("*") if f.is_file()}})
 r = updater.stage_update(updater.check_for_update(force=True))
 check(r["status"] == "staged" and updater.staged_version() == "1.2.0", "valid update staged")
 check(updater.check_for_update()["status"] == "skipped", "checks only once a day")

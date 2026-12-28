@@ -726,39 +726,32 @@ def render_nce(company_name, active_fy=None):
                         st.markdown("<div style='height:8px'></div>", unsafe_allow_html=True)
 
                         # ── Source 2: extract fresh from Tally ────────────────────
-                        if not _is_group:
-                            st.caption(f"⤓ Or extract fresh — open the **{cur_fy}** company "
-                                       "in Tally, then Extract.")
-                            if st.button("⤓ Extract from Tally", key="fs_extract_master",
-                                         width="stretch"):
-                                with st.spinner(f"Extracting FY {cur_fy}…"):
-                                    try:
-                                        _ee.extract_nce_master(company_name, cur_fy)
+                        st.caption(f"⤓ Or extract fresh from Tally: balances as at the end of **{cur_fy}**"
+                                   + (". Extract every branch, then Consolidate." if _is_group else "."))
+                        if st.button("🔌 List companies open in Tally", key="fs_list_cos", width="stretch"):
+                            from engines import tally_xml
+                            try:
+                                st.session_state["fs_cos"] = tally_xml.list_companies()
+                            except Exception as ex:
+                                st.session_state["fs_cos"] = []
+                                st.error(f"❌ Tally is not answering on port 9400. ({ex})")
+                        _cos = st.session_state.get("fs_cos") or []
+                        _pick = st.multiselect("Tally company" + (" (tick every branch)" if _is_group else ""),
+                                               _cos, key="fs_pick_cos",
+                                               max_selections=None if _is_group else 1) if _cos else []
+                        if st.button("⤓ Extract from Tally", key="fs_extract_master",
+                                     width="stretch", disabled=not _pick):
+                            with st.spinner(f"Extracting FY {cur_fy}…"):
+                                try:
+                                    for _co in _pick:
+                                        _ee.extract_nce_master(company_name, cur_fy, _co, branch=_is_group)
+                                    if not _is_group:
                                         st.session_state["fs_work_company"] = None
-                                        st.session_state["flash_fs"] = ("success", f"✅ FY {cur_fy} extracted.")
-                                    except Exception as ex:
-                                        st.session_state["flash_fs"] = ("error", f"❌ {ex}")
-                                st.rerun()
-                        else:
-                            st.caption(f"⤓ Or extract fresh **branch by branch** — open each "
-                                       f"branch's **{cur_fy}** company in Tally, type its branch "
-                                       "name, Extract; repeat; then Consolidate.")
-                            _bn = st.text_input("Branch name", key="fs_master_branch",
-                                                placeholder="e.g. Bangalore, Mumbai, HO...")
-                            if st.button("⤓ Extract branch", key="fs_extract_master_branch",
-                                         width="stretch"):
-                                if not _bn.strip():
-                                    st.session_state["flash_fs"] = (
-                                        "error", "⚠️ Enter the branch name open in Tally.")
-                                else:
-                                    with st.spinner(f"Extracting branch {_bn.strip()}…"):
-                                        try:
-                                            _ee.extract_nce_master(company_name, cur_fy, _bn.strip())
-                                            st.session_state["flash_fs"] = (
-                                                "success", f"✅ Branch '{_bn.strip()}' extracted.")
-                                        except Exception as ex:
-                                            st.session_state["flash_fs"] = ("error", f"❌ {ex}")
-                                st.rerun()
+                                    st.session_state["flash_fs"] = ("success", f"✅ FY {cur_fy} extracted: {', '.join(_pick)}")
+                                except Exception as ex:
+                                    st.session_state["flash_fs"] = ("error", f"❌ {ex}")
+                            st.rerun()
+                        if _is_group:
                             _bmasters = _ee.list_nce_branch_masters(company_name, cur_fy)
                             if _bmasters:
                                 st.caption(f"Branches extracted: **{', '.join(_bmasters)}**")

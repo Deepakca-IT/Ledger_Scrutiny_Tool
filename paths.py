@@ -21,6 +21,7 @@ All helpers return pathlib.Path. They never create directories except
 """
 
 import os
+import threading
 import json
 import time
 import shutil
@@ -180,7 +181,7 @@ def atomic_write_json(path, obj, **dump_kw):
     dump_kw.setdefault("ensure_ascii", False)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}_{threading.get_ident()}")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(obj, f, **dump_kw)
@@ -189,7 +190,15 @@ def atomic_write_json(path, obj, **dump_kw):
                 os.fsync(f.fileno())
             except Exception:
                 pass
-        os.replace(tmp, path)
+        # Windows refuses the swap while someone else has the file open: wait a little.
+        for i in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if i == 19:
+                    raise
+                time.sleep(0.05)
     finally:
         try:
             if tmp.exists():

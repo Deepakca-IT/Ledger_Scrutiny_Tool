@@ -859,7 +859,7 @@ def _auto_sync_dialog():
     picked = st.multiselect("Companies to sync", all_cos,
                             default=[c for c in s.get("companies", []) if c in all_cos],
                             key="as_companies",
-                            help="Each must have been extracted once with Tally XML.")
+                            help="Each must have been extracted once by hand.")
     # Up to: per company (start is always 1-April).
     _labels = auto_sync.UPTO_MODES
     _rev = {v: k for k, v in _labels.items()}
@@ -905,7 +905,7 @@ def _auto_sync_dialog():
     for c in picked:   # a company the job can't sync yet
         fy, _ = auto_sync.target_for(c, {"upto": _upto})
         if not fy or not company_info._load_list(c, fy, "tally_companies.json"):
-            st.warning(f"⚠️ **{c}**: extract it once by hand with **Tally XML** "
+            st.warning(f"⚠️ **{c}**: extract it once by hand "
                        f"({fy or 'no tax year'}) so auto-sync knows which Tally company to use.")
     c1, c2, c3 = st.columns(3)
     if c1.button("💾 Save & schedule", type="primary", width="stretch", key="as_save",
@@ -1383,6 +1383,27 @@ def _dash_data(company, fy, files_sig):
             de.load_lines(company, py), de.load_master(company, py))
 
 
+@st.cache_data(show_spinner=False)
+def _dash_year_raw(company, fy, files_sig):
+    """Lines + master of one more year (two years back), cached like _dash_data."""
+    import dashboard_engine as de
+    return de.load_lines(company, fy), de.load_master(company, fy)
+
+
+def _dash_signature(company, fy):
+    """Change-marker of the data files only (extracted + consolidated), so saving a
+    setting such as the EBITDA mapping doesn't reload large data."""
+    sig = 0.0
+    for d in (paths.extracted_dir(company, fy), paths.consolidated_dir(company, fy)):
+        try:
+            if d.exists():
+                for e in os.scandir(d):
+                    sig = max(sig, e.stat().st_mtime)
+        except OSError:
+            pass
+    return sig
+
+
 def _xl_bytes(df, sheet="Data"):
     out = io.BytesIO()
     with pd.ExcelWriter(out, engine="openpyxl") as w:
@@ -1392,6 +1413,343 @@ def _xl_bytes(df, sheet="Data"):
 
 def _lakhs(v):
     return round(float(v) / 1e5, 2)
+
+
+_RAG_COL = {"green": "#16a34a", "amber": "#f59e0b", "red": "#dc2626", "": "#CBD5E1"}
+_RAG_DOT = {"green": "🟢", "amber": "🟡", "red": "🔴", "": ""}
+
+
+def _xs_val(kind, v):
+    """Executive-summary figure: amounts in ₹ lakhs, % to one decimal, days whole."""
+    if v is None or (isinstance(v, float) and v != v):
+        return "—"
+    if kind == "pct":
+        return f"{v:.1f}%"
+    if kind == "days":
+        return f"{v:.0f} days"
+    return f"₹ {inr_plain(round(v / 1e5, 2))} L"
+
+
+def _xs_change(kind, cur, prev):
+    """Change against a comparison figure: % for amounts, points for margins, days."""
+    if cur is None or prev is None or any(isinstance(x, float) and x != x for x in (cur, prev)):
+        return ""
+    d = cur - prev
+    if kind == "pct":
+        return f"{d:+.1f} pts"
+    if kind == "days":
+        return f"{d:+.0f} days"
+    if not prev:
+        return ""
+    return f"{'▲' if d >= 0 else '▼'} {abs(d / abs(prev) * 100):.1f}%"
+
+
+def _span_label(months, labels_fn):
+    if not months:
+        return ""
+    a, b = labels_fn(months[0]), labels_fn(months[-1])
+    return a if a == b else f"{a} – {b}"
+
+
+_XS_TYPES = {"interest": "Interest", "depreciation": "Depreciation", "tax": "Income tax"}
+
+
+def _drcr(v):
+    return f"{inr_plain(abs(v))} {'Dr' if v > 0 else 'Cr'}" if abs(v) > 0.005 else ""
+
+
+def _xs_map_start(de, company, fy, lines, master):
+    """Open the mapping pop-up on a working copy (whole company, all branches)."""
+    mp = de.load_map(company, fy)
+    ss = st.session_state
+    led = de.mapping_ledgers(lines, master)
+    draft = {n: k for k in _XS_TYPES for n in mp[k]}
+    gone = [n for n in draft if n not in set(led["Ledger"])]      # keep, not in this year
+    if gone:
+        led = pd.concat([led, pd.DataFrame({"Ledger": gone, "Tally group": "(not in this year)",
+                                            "Amount": 0.0})], ignore_index=True)
+    ss["xs_draft"], ss["xs_led"], ss["xs_grp"] = draft, led, de.mapping_groups(master)
+    ss["xs_bor"], ss["xs_bal"] = list(mp["borrowing_groups"]), de.balance_ledgers(master)
+    ss["xs_bor_add"], ss["xs_bor_out"] = set(mp["borrowing_ledgers"]), set(mp["borrowing_excluded"])
+    ss["xs_bfind"], ss["xs_bonly"] = "", "In borrowings"
+    ss["xs_nonce"] = ss.get("xs_nonce", 0) + 1
+    ss["xs_open"] = ss.get("xs_open", 0) + 1                      # fresh borrowings grid
+    ss["xs_find"], ss["xs_only"] = "", "All"
+    ss["_xs_map_show"] = True
+
+
+def _xs_map_apply(names, kind):
+    """Give the ticked ledgers a type (None = clear). The search text stays."""
+    d = st.session_state["xs_draft"]
+    for n in names:
+        if kind:
+            d[n] = kind
+        else:
+            d.pop(n, None)
+    st.session_state["xs_nonce"] += 1                             # clears the ticks
+
+
+def _xs_bor_apply(names, include, groups):
+    """Include / leave out ledgers; only differences from the ticked groups are stored."""
+    ss = st.session_state
+    bl = ss["xs_bal"]
+    in_group = set(bl.loc[bl["Group"].isin(groups), "Ledger"])
+    for n in names:
+        ss["xs_bor_add"].discard(n)
+        ss["xs_bor_out"].discard(n)
+        if include and n not in in_group:
+            ss["xs_bor_add"].add(n)
+        elif not include and n in in_group:
+            ss["xs_bor_out"].add(n)
+    ss["xs_nonce"] += 1
+
+
+@st.dialog("⚙️ Map ledgers", width="large")
+def _xs_map_dialog(de, company, fy):
+    ss = st.session_state
+    draft, led, grp = ss["xs_draft"], ss["xs_led"], ss["xs_grp"]
+    t1, t2 = st.tabs(["EBITDA ledgers", "Borrowings"])
+    with t1:
+        c1, c2 = st.columns([3, 2])
+        find = c1.text_input("Search ledger or group", key="xs_find",
+                             placeholder="e.g. interest, then press Enter")
+        only = c2.radio("Show", ["All", "Mapped only"], key="xs_only", horizontal=True)
+        v = led
+        for w in find.lower().split():
+            v = v[v["Ledger"].str.lower().str.contains(w, regex=False)
+                  | v["Tally group"].str.lower().str.contains(w, regex=False)]
+        if only == "Mapped only":
+            v = v[v["Ledger"].isin(list(draft))]
+        v = v.reset_index(drop=True)
+        show = pd.DataFrame({"Ledger": v["Ledger"],
+                             "Mapped as": [_XS_TYPES.get(draft.get(n), "") for n in v["Ledger"]],
+                             "Amount": v["Amount"].map(_drcr), "Tally group": v["Tally group"]})
+        ev = st.dataframe(show, hide_index=True, width="stretch", height=290,
+                          on_select="rerun", selection_mode="multi-row",
+                          key=f"xs_tbl_{ss['xs_nonce']}_{only}_{find}",
+                          column_config={"Ledger": st.column_config.TextColumn(width="large")})
+        names = [v["Ledger"].iloc[i] for i in ev.selection.rows if i < len(v)]
+        st.markdown(f"**{len(names)} ticked** of {len(v)} shown. Map the ticked ledgers as:")
+        cols = st.columns(4)
+        for col, (k, lbl) in zip(cols, list(_XS_TYPES.items()) + [(None, "Clear")]):
+            col.button(lbl, key=f"xs_as_{k}", width="stretch", disabled=not names,
+                       on_click=_xs_map_apply, args=(names, k))
+        n = {k: sum(x == k for x in draft.values()) for k in _XS_TYPES}
+        st.caption(" · ".join(f"{_XS_TYPES[k]}: {n[k]}" for k in _XS_TYPES)
+                   + ". Tick and map before changing the search: a new search clears the ticks. "
+                     "An interest-income ledger mapped as Interest is taken out of EBITDA.")
+    with t2:
+        st.caption("**1. Tick the groups that are loans.** Borrowings feed the Borrowings tile; "
+                   "EBITDA is not affected.")
+        g = grp.copy()
+        g.insert(0, "Borrowing", g["Group"].isin(ss["xs_bor"]))
+        g["_loan"] = g["Group"].str.contains("loan|borrow", case=False) & (g["Closing"] > 0)
+        g = g.sort_values(["Borrowing", "_loan", "Closing"], ascending=False)  # likely ones first
+        g["Closing"] = g["Closing"].map(lambda x: _drcr(-x))
+        g = g.drop(columns="_loan").reset_index(drop=True)
+        ed = st.data_editor(g, hide_index=True, width="stretch", height=185,
+                            disabled=["Group", "Ledgers", "Closing"], key=f"xs_bor_{ss['xs_open']}")
+        # Saved groups that this year's books don't have are kept.
+        bor = list(ed.loc[ed["Borrowing"], "Group"]) + \
+            [x for x in ss["xs_bor"] if x not in set(grp["Group"])]
+        bmap = {"borrowing_groups": bor, "borrowing_ledgers": sorted(ss["xs_bor_add"]),
+                "borrowing_excluded": sorted(ss["xs_bor_out"])}
+        bl = ss["xs_bal"]
+        inn = de.is_borrowing(bl["Ledger"], bl["Group"], bmap)
+        st.caption("**2. Adjust single ledgers if needed.** Leave out one that isn't a loan, or "
+                   "show All ledgers and include one from another group.")
+        c1, c2 = st.columns([3, 2])
+        bfind = c1.text_input("Search ledger or group", key="xs_bfind",
+                              placeholder="e.g. director, then press Enter")
+        bonly = c2.radio("Show", ["In borrowings", "All ledgers"], key="xs_bonly", horizontal=True)
+        v = bl.assign(_in=inn)
+        if bonly == "In borrowings":
+            v = v[v["_in"]]
+        for w in bfind.lower().split():
+            v = v[v["Ledger"].str.lower().str.contains(w, regex=False)
+                  | v["Group"].str.lower().str.contains(w, regex=False)]
+        v = v.sort_values("Closing", ascending=False).reset_index(drop=True)
+        ev = st.dataframe(
+            pd.DataFrame({"Ledger": v["Ledger"], "Borrowing": v["_in"].map({True: "Yes", False: ""}),
+                          "Closing": v["Closing"].map(lambda x: _drcr(-x)), "Group": v["Group"]}),
+            hide_index=True, width="stretch", height=220, on_select="rerun",
+            selection_mode="multi-row", key=f"xs_btbl_{ss['xs_nonce']}_{bonly}_{bfind}_{len(v)}",
+            column_config={"Ledger": st.column_config.TextColumn(width="large")})
+        bn = [v["Ledger"].iloc[i] for i in ev.selection.rows if i < len(v)]
+        c1, c2, c3 = st.columns([2, 1, 1])
+        c1.markdown(f"**{len(bn)} ticked** of {len(v)} shown  \n"
+                    f"Borrowings: **{_drcr(-bl.loc[inn, 'Closing'].sum()) or 'nil'}**")
+        c2.button("Include", key="xs_bor_in", width="stretch", disabled=not bn,
+                  on_click=_xs_bor_apply, args=(bn, True, bor))
+        c3.button("Leave out", key="xs_bor_no", width="stretch", disabled=not bn,
+                  on_click=_xs_bor_apply, args=(bn, False, bor))
+    if st.button("💾 Save mapping", type="primary", key="xs_map_save"):
+        de.save_map(company, fy, {**{k: [x for x, t in draft.items() if t == k]
+                                     for k in _XS_TYPES}, **bmap})
+        st.toast("Mapping saved.")
+        st.rerun()
+
+
+def _render_exec_summary(de, company, fy, months, labels, branch,
+                         L, M, stock, op_stock, PL, PM, has_py, LA, MA):
+    """CFO-style one-page summary: tiles with automatic colours against the same
+    months last year, the previous full year and (optionally) two years back, then
+    the expense comparison."""
+    py = de.prev_fy(fy)
+    py2 = de.prev_fy(py)
+    mapping = de.load_map(company, fy)
+    lab = de.month_label
+
+    # ── EBITDA / borrowings mapping (maintainer nominates) ──────────────────────
+    b1, b2 = st.columns([1, 3])
+    b1.button("⚙️ Map ledgers", key="xs_map_open", width="stretch",
+              type="secondary" if mapping["_from"] else "primary",
+              on_click=_xs_map_start, args=(de, company, fy, LA, MA))
+    b2.caption(f"Interest: {len(mapping['interest'])} · Depreciation: "
+               f"{len(mapping['depreciation'])} · Income tax: {len(mapping['tax'])} ledgers mapped"
+               + ("" if mapping["_from"] in ("", fy) else f" (from {mapping['_from']})")
+               + ". Used for EBITDA. Borrowing groups are chosen here too.")
+    if st.session_state.pop("_xs_map_show", False):
+        _xs_map_dialog(de, company, fy)
+
+    # ── Comparison years ────────────────────────────────────────────────────────
+    o1, o2 = st.columns([2, 3])
+    want2 = o1.checkbox(f"Also compare with {py2}", key="xs_cmp2",
+                        help="Adds the same months and the full year of two years back.")
+    PL2 = PM2 = None
+    if want2:
+        _l2, _m2 = _dash_year_raw(company, py2, _dash_signature(company, py2))
+        PL2, PM2 = de.filter_branch_like(_l2, branch), de.filter_branch_like(_m2, branch)
+        if PL2 is None or PL2.empty:
+            o1.caption(f"No data for {py2} in Audit Lite. Extract that year to compare.")
+
+    def _yd(lines, master, year, st_br):
+        if lines is None or lines.empty:
+            return None
+        stk = de.load_stock(company, year, st_br)
+        ops = float(-master[master["$_PrimaryGroup"] == "Stock-in-Hand"]["$OpeningBalance"].sum()) \
+            if master is not None and not master.empty else 0.0
+        return de.year_data(lines, master, year, stk, ops, company_info.data_months(company, year))
+
+    def _br_of(lines):
+        if not branch or branch == "All branches" or lines is None or lines.empty:
+            return None
+        return lines["Branch"].iloc[0]
+
+    cur = de.year_data(L, M, fy, stock, op_stock, months)
+    prev = _yd(PL, PM, py, _br_of(PL)) if has_py else None
+    prev2 = _yd(PL2, PM2, py2, _br_of(PL2)) if want2 else None
+    rows, meta = de.summary(cur, months, mapping, prev, prev2)
+
+    ly_ms = de.same_months_last_year(months)
+    l2_ms = de.same_months_last_year(ly_ms)
+    span, ly_span, l2_span = (_span_label(months, lab), _span_label(ly_ms, lab),
+                              _span_label(l2_ms, lab))
+    st.markdown(f"**{span}**" + (f" compared with **{ly_span}**" if prev else
+                                 f" · no {py} data, so no comparison or colours"))
+    notes = []
+    if not meta["mapped"]:
+        notes.append("EBITDA equals net profit until interest / depreciation ledgers are mapped above.")
+    if prev and 0 < meta["ly_full_months"] < 12:
+        notes.append(f"{py} data covers {meta['ly_full_months']} months only, so its "
+                     "'full year' is part-year.")
+    if not stock:
+        notes.append("Profits are before stock adjustment (no month-wise closing stock).")
+    if notes:
+        st.caption(" ".join(notes))
+
+    # ── Tiles ───────────────────────────────────────────────────────────────────
+    cols = st.columns(4)
+    for i, r in enumerate(rows):
+        k = r["kind"]
+        lines = []
+        if r["latest"] is not None and meta["last"]:
+            lines.append(f"Latest month ({lab(meta['last'])}): {_xs_val(k, r['latest'])}")
+        if prev:
+            ch = _xs_change(k, r["cur"], r["ly"])
+            lines.append(f"{ly_span}: {_xs_val(k, r['ly'])}"
+                         + (f" &nbsp;<b>{ch}</b>" if ch else ""))
+            lines.append(f"{py} full year: {_xs_val(k, r['ly_full'])}")
+        if prev2:
+            ch2 = _xs_change(k, r["cur"], r["ly2"])
+            lines.append(f"{l2_span}: {_xs_val(k, r['ly2'])}"
+                         + (f" &nbsp;<b>{ch2}</b>" if ch2 else ""))
+            lines.append(f"{py2} full year: {_xs_val(k, r['ly2_full'])}")
+        colr = _RAG_COL[r["rag"]]
+        sub = "".join(f"<div style='font-size:11px;color:#475569;margin-top:2px'>{t}</div>"
+                      for t in lines)
+        cols[i % 4].markdown(f"""
+        <div style="background:white;padding:10px 12px;border-radius:10px;
+                    box-shadow:0 2px 8px rgba(0,0,0,0.06);border-left:5px solid {colr};
+                    margin-bottom:26px;min-height:120px">
+          <div style="font-size:11px;color:#555;font-weight:700">{_RAG_DOT[r['rag']]} {r['name']}</div>
+          <div style="font-size:19px;font-weight:800;color:#0F1629;margin:2px 0 4px;
+                      font-variant-numeric:tabular-nums">{_xs_val(k, r['cur'])}</div>
+          {sub}
+        </div>""", unsafe_allow_html=True)
+    with st.expander("How the colours are decided"):
+        st.markdown(
+            "Against the **same months last year**:\n"
+            "- **Sales, gross profit, EBITDA, net profit:** up = 🟢, down up to 10% = 🟡, "
+            "down more = 🔴. A loss is always 🔴.\n"
+            "- **Margins (GP %, EBITDA %, NP %):** up = 🟢, down up to 2 points = 🟡, more = 🔴.\n"
+            "- **Cash & bank:** up = 🟢, down up to 20% = 🟡, more = 🔴.\n"
+            "- **Borrowings:** down = 🟢, up to 10% more = 🟡, more = 🔴.\n"
+            "- **Debtor days:** fewer = 🟢, up to 10 days more = 🟡, more = 🔴.\n"
+            "- Debtors, creditors and creditor days are shown without a colour.\n"
+            "- **Expenses:** growing faster than sales by more than 10 points = 🔴, up to 10 "
+            "points faster = 🟡, otherwise 🟢; a new expense (nil last year) = 🔴.\n\n"
+            "Cash & bank = Cash-in-Hand + Bank Accounts; overdrafts, and any bank "
+            "account you include as a borrowing, count under borrowings instead. "
+            "Debtor days = debtors ÷ sales × days in the period; creditor days use purchases.")
+
+    # ── Expense comparison ──────────────────────────────────────────────────────
+    st.markdown("#### 💸 Expenses compared with previous years")
+    by = st.radio("Show by", ["Ledger", "Group"], horizontal=True, key="xs_exp_by",
+                  help="Group = the ledger's immediate parent group in Tally.")
+    ex, sales = de.expense_comparison(cur, months, prev, prev2, by)
+    if ex.empty:
+        st.info("No expense entries in this period.")
+        return
+    names = {"This period": span, "Same months last year": ly_span,
+             "Last year (full)": f"{py} full year", "Same months 2 years back": l2_span,
+             "2 years back (full)": f"{py2} full year"}
+    amt_cols = [c for c in names if c in ex.columns]
+    tot = {"Group": "", "Expense": "Total expenses"}
+    for c in amt_cols:
+        tot[c] = ex[c].sum()
+    if "Change" in ex.columns:
+        tot["Change"] = tot["This period"] - tot["Same months last year"]
+        tot["Change %"] = (tot["Change"] / tot["Same months last year"] * 100
+                           if tot["Same months last year"] else float("nan"))
+        tot["rag"] = ""
+    for k_, sv in sales.items():
+        tot[f"% of sales: {k_}"] = tot[k_] / sv * 100 if sv else float("nan")
+    full = pd.concat([pd.DataFrame([tot]), ex], ignore_index=True)
+    show = pd.DataFrame()
+    if "rag" in full.columns:
+        show[""] = full["rag"].map(lambda x: _RAG_DOT.get(x or "", ""))
+    show["Group"] = full["Group"]
+    show["Expense" if by == "Ledger" else "Expense group"] = full["Expense"]
+    for c in amt_cols:
+        show[names[c]] = full[c].map(lambda x: inr_plain(x) if x else "")
+    if "Change" in full.columns:
+        show.insert(show.columns.get_loc(names["Same months last year"]) + 1, "Change",
+                    full["Change"].map(lambda x: inr_plain(x) if x else ""))
+        show.insert(show.columns.get_loc("Change") + 1, "Change %",
+                    full["Change %"].map(lambda x: f"{x:+.1f}%" if pd.notna(x) else "new"))
+    for c in amt_cols[:2]:
+        show[f"% of sales {names[c]}"] = full[f"% of sales: {c}"].map(
+            lambda x: f"{x:.1f}%" if pd.notna(x) else "")
+    st.dataframe(show, hide_index=True, width="stretch", height=420)
+    if "Same months last year" in sales and sales["Same months last year"]:
+        sg = (sales["This period"] - sales["Same months last year"]) / sales["Same months last year"] * 100
+        st.caption(f"Sales changed {sg:+.1f}% against {ly_span}; expenses are coloured by "
+                   "whether they grew faster than that.")
+    xl = full.drop(columns=["rag"], errors="ignore").rename(columns=names)
+    st.download_button("📥 Download expense comparison (Excel)", _xl_bytes(xl, "Expenses"),
+                       file_name=f"Expense_comparison_{company}_{fy}.xlsx", key="xs_dl_exp")
+    st.markdown("---")
 
 
 if _page == "dashboards":
@@ -1408,8 +1766,8 @@ if _page == "dashboards":
         st.warning("⚠️ Select a company and a **Tax Year** first.")
     else:
         _L, _M, _PL, _PM = _dash_data(
-            company_name, active_fy, _year_signature(company_name, active_fy)
-            + _year_signature(company_name, de.prev_fy(active_fy)))
+            company_name, active_fy, _dash_signature(company_name, active_fy)
+            + _dash_signature(company_name, de.prev_fy(active_fy)))
         if _L.empty:
             st.info("ℹ️ No consolidated data for this year yet. Extract (and consolidate) first.")
         else:
@@ -1430,7 +1788,8 @@ if _page == "dashboards":
             _kind_key = {v: k for k, v in _labels.items()}.get(_kind, _kind)
             months = [m for m in de.period_months(active_fy, _kind_key, _upto) if m in _ms] or _ms
             L, M = de.filter_branch(_L, _br), de.filter_branch(_M, _br)
-            PL, PM = de.filter_branch(_PL, _br), de.filter_branch(_PM, _br)
+            # Branch names carry the year, so other years match by name without it.
+            PL, PM = de.filter_branch_like(_PL, _br), de.filter_branch_like(_PM, _br)
             has_py = PL is not None and not PL.empty
             stock = de.load_stock(company_name, active_fy, _br)
             op_stock = float(-M[M["$_PrimaryGroup"] == "Stock-in-Hand"]["$OpeningBalance"].sum()) \
@@ -1443,30 +1802,13 @@ if _page == "dashboards":
                 st.caption(f"No data for {de.prev_fy(active_fy)} yet, so there is no "
                            "comparison with last year.")
 
-            tg, ts, te, tp = st.tabs(["📌 At a glance", "🛒 Sales", "💸 Expenses", "📑 Monthly P&L"])
+            tg, ts, te, tp = st.tabs(["🎯 Executive summary", "🛒 Sales", "💸 Expenses",
+                                      "📑 Monthly P&L"])
 
-            # ── At a glance ───────────────────────────────────────────────────
+            # ── Executive summary (CFO view) ──────────────────────────────────
             with tg:
-                _cust = de.custom_groups(_M)
-                k = de.kpis(L, M, active_fy, months, stock, op_stock, _cust)
-                kp = de.kpis(PL, PM, de.prev_fy(active_fy),
-                             de.same_months_last_year(months),
-                             custom=de.custom_groups(_PM)) if has_py else {}
-                names = ["Sales", "Gross profit", "Expenses", "Net profit",
-                         "Cash & bank", "Debtors", "Creditors"]
-                cols = st.columns(4)
-                for i, n in enumerate(names):
-                    v = k.get(n, 0.0)
-                    d = None
-                    if kp:
-                        pv = kp.get(n, 0.0)
-                        diff = v - pv
-                        d = (f"{'+' if diff >= 0 else '−'}₹{abs(diff) / 1e5:,.2f} L"
-                             + (f" ({diff / abs(pv) * 100:+.0f}%)" if pv else "") + " vs last year")
-                    # Tiles in lakhs (full amounts don't fit); exact figure on hover.
-                    cols[i % 4].metric(n, f"₹{v / 1e5:,.2f} L", d,
-                                       help=f"Exact: {indian_format(v)}",
-                                       delta_color="inverse" if n in ("Expenses", "Creditors") else "normal")
+                _render_exec_summary(de, company_name, active_fy, months, _labels, _br,
+                                     L, M, stock, op_stock, PL, PM, has_py, _L, _M)
                 pl = de.pl_monthly(L, active_fy, stock, op_stock, de.custom_groups(_M))
                 ch = pd.DataFrame({"Month": [_labels[m] for m in _ms],
                                    "Sales": [_lakhs(pl.loc["Sales", m]) for m in _ms],
@@ -1514,35 +1856,31 @@ if _page == "dashboards":
                         domain=["This year", "Last year"], range=["#2F54EB", "#ADC6FF"])),
                     tooltip=["Month", "Year", "₹ lakhs"]).properties(
                     height=260, title="Sales by month"), use_container_width=True)
-                c1, c2 = st.columns([3, 2])
-                with c1:
-                    tc = de.top_customers(L, months, 10)
-                    st.markdown(f"**Top customers** — top 5 make up "
-                                f"**{de.concentration(L, months):.0f}%** of sales")
-                    st.dataframe(tc.assign(Sales=tc["Sales"].map(inr_plain),
-                                           **{"Share %": tc["Share %"].map(lambda x: f"{x:.1f}%")}),
-                                 hide_index=True, width="stretch")
-                with c2:
-                    sl = de.sales_by_ledger(L, months)
-                    st.markdown("**Sales by ledger**")
-                    st.dataframe(sl.assign(Sales=sl["Sales"].map(inr_plain)),
-                                 hide_index=True, width="stretch")
-                new, lost = de.new_and_lost_customers(L, PL, months)
-                if new is not None:
+                # Customers are grouped by PAN (by name when there is none).
+                pans = de.pan_map(_M, _PM)
+                cust = de.customer_sales(L, months, pans)
+                tc = de.top_customers(cust, 10)
+                st.markdown(f"**Top customers** — top 5 make up "
+                            f"**{tc['Share %'].head(5).sum():.0f}%** of sales")
+                st.dataframe(tc.assign(Sales=tc["Sales"].map(inr_plain),
+                                       **{"Share %": tc["Share %"].map(lambda x: f"{x:.1f}%")}),
+                             hide_index=True, width="stretch")
+                st.caption("Ledgers with the same PAN are one customer, shown under the "
+                           "biggest name; \"(+2 more)\" = two more ledgers added in. New and lost "
+                           "customers count only net sales above zero, so a customer with "
+                           "only credit notes is not \"sold to\".")
+                if has_py:
+                    new, lost = de.new_and_lost_customers(
+                        cust, de.customer_sales(PL, de.same_months_last_year(months), pans))
                     n1, n2 = st.columns(2)
-                    n1.markdown(f"**New customers** ({len(new)}) — sold to this year, not last year")
+                    n1.markdown(f"**New customers** ({len(new)}) — sold to this year, not in the "
+                                "same months last year")
                     n1.dataframe(new.assign(**{"Sales this year": new["Sales this year"].map(inr_plain)}),
-                                 hide_index=True, width="stretch", height=220)
-                    n2.markdown(f"**Lost customers** ({len(lost)}) — sold to last year, not this year")
+                                 hide_index=True, width="stretch", height=300)
+                    n2.markdown(f"**Lost customers** ({len(lost)}) — sold to in the same months "
+                                "last year, not this year")
                     n2.dataframe(lost.assign(**{"Sales last year": lost["Sales last year"].map(inr_plain)}),
-                                 hide_index=True, width="stretch", height=220)
-                with st.expander("🔎 Customer vouchers"):
-                    _cs = st.selectbox("Customer", [""] + list(de.top_customers(L, months, 500)["Customer"]),
-                                       key="dash_cust")
-                    if _cs:
-                        v = de.vouchers(L, months, party=_cs, group=de.SALES)
-                        st.dataframe(v.assign(Amount=v["Amount"].map(inr_plain)),
-                                     hide_index=True, width="stretch")
+                                 hide_index=True, width="stretch", height=300)
 
             # ── Expenses ──────────────────────────────────────────────────────
             with te:
@@ -1629,6 +1967,29 @@ if _page == "dashboards":
                     height=240, title="Margins by month"), use_container_width=True)
 
 
+def _tally_company_pick(key, company, fy, step, multi):
+    """List the companies open in Tally and choose those for last (step -1) or next
+    (+1) year's data. Returns the chosen names."""
+    if st.button("🔌 List companies open in Tally", key=f"{key}_list"):
+        from engines import tally_xml
+        try:
+            st.session_state[f"{key}_cos"] = tally_xml.list_companies()
+        except Exception as e:
+            st.session_state[f"{key}_cos"] = []
+            st.error(f"❌ Tally is not answering on port 9400. ({e})")
+    cos = st.session_state.get(f"{key}_cos") or []
+    if not cos:
+        return []
+    y = int(str(fy)[:4]) + step
+    pre = company_info.default_companies_other_year(company, fy, cos, f"{y}-{(y + 1) % 100:02d}")
+    if multi:
+        return st.multiselect("Companies to read (untick a group company)", cos, default=pre,
+                              key=f"{key}_pick")
+    one = st.selectbox("Tally company to read", cos, key=f"{key}_pick1",
+                       index=cos.index(pre[0]) if pre else (0 if len(cos) == 1 else None))
+    return [one] if one else []
+
+
 # ── Page: Extract & Consolidate ──────────────────────────────────────────────
 if _page == "extract":
     st.markdown("""
@@ -1650,298 +2011,85 @@ if _page == "extract":
         with left_col:
             st.markdown("#### 1️⃣ Connect & Extract")
 
-            _xml_mode = st.radio(
-                "Extraction method", ["Tally XML (recommended)", "ODBC (older)"],
-                horizontal=True, key="extract_method",
-                help="Tally XML reads Tally one month at a time, so even very large "
-                     "companies never run Tally out of memory. It needs no TDL loaded in "
-                     "Tally and ignores Tally's own period: the app's tax year is used. "
-                     "ODBC is the earlier method (needs LS_V5.tdl and the period set in Tally).",
-            ) == "Tally XML (recommended)"
-            if _xml_mode:
-                from engines import tally_xml
-                if st.button("🔌 List companies open in Tally", key="btn_xml_list",
-                             width="stretch"):
-                    with busy_overlay("Reading the company list from Tally…"):
-                        try:
-                            st.session_state["xml_companies"] = tally_xml.list_companies()
-                            st.session_state["xml_error"] = ""
-                        except Exception as _e:
-                            st.session_state["xml_companies"] = []
-                            st.session_state["xml_error"] = (
-                                "Tally is not answering on port 9400. Open Tally and check "
-                                f"F1 > Settings > Connectivity (Client/Server: Both). ({_e})")
-                _xcos = st.session_state.get("xml_companies") or []
-                if st.session_state.get("xml_error"):
-                    st.error("❌ " + st.session_state["xml_error"])
-                elif not _xcos:
-                    st.caption("🔌 List the companies first. Open them in Tally (Alt+F3).")
-                _is_grp = st.session_state.get("concern_type") == "Group Concern"
-                if _xcos and _is_grp:
-                    st.info("🏢 **Group Concern:** tick every branch company. Untick a **group "
-                            "company**: it only repeats its members' vouchers.")
-                    _xdef = company_info.default_company_selection(company_name, active_fy, _xcos)
-                    _xpick = st.multiselect("Companies to extract (each one = a branch)",
-                                            _xcos, default=_xdef, key="xml_pick_multi")
-                    _xoff = [c for c in _xcos if c not in _xdef]
-                    if _xoff:
-                        st.caption("Not ticked (group company or not used last time): "
-                                   + "; ".join(_xoff) + ". Tick it above if needed.")
-                    _xrep = st.checkbox(
-                        "Replace previously extracted branches of this year", value=True,
-                        key="xml_replace",
-                        help="Removes this year's branch files that are not in this run. "
-                             "Previous-year files are kept.")
-                elif _xcos:
-                    _xone = st.selectbox("Tally company to extract", _xcos, key="xml_pick_one")
-                    _xpick, _xrep = [_xone], False
-                else:
-                    _xpick, _xrep = [], False
-                _xupto = None
-                if active_fy:
-                    import datetime as _dt
-                    _y = int(str(active_fy)[:4])
-                    _fy_end = _dt.date(_y + 1, 3, 31)
-                    _xupto = st.date_input(
-                        "Data up to", value=min(_dt.date.today(), _fy_end),
-                        min_value=_dt.date(_y, 4, 1), max_value=_fy_end,
-                        format="DD/MM/YYYY", key=f"xml_upto_{active_fy}",
-                        help="Always from 01-Apr. For an internal audit pick the audit "
-                             "date; for the full year keep 31-Mar. Ledger closing balances "
-                             "are as at this date.")
-                    st.caption(f"Extracts **01-Apr-{_y} to {_xupto:%d-%b-%Y}**, one month "
-                               "at a time. Choose the months to report on in **Report "
-                               "period** at the top.")
-                if _xcos and st.button("▶ Extract from Tally", key="btn_extract_xml",
-                                       type="primary", width="stretch"):
-                    if not _xpick:
-                        st.error("⚠️ Choose at least one company.")
-                    else:
-                        _bar = st.progress(0.0, text="Starting…")
-                        try:
-                            _r = extract_engine.main_xml(
-                                company_name, active_fy, _xpick,
-                                concern_type=st.session_state.get("concern_type", "Single Company"),
-                                replace_existing=_xrep, upto=_xupto,
-                                progress=lambda _t, _f: _bar.progress(_f, text=_t))
-                            _bar.empty()
-                            if _r["branches"]:   # remembered for the next run and auto-sync
-                                company_info.save_company_selection(company_name, active_fy, _xpick)
-                            _lines = "<br>".join(f"📁 {co}: {n:,} lines, {l:,} ledgers"
-                                                 for co, _s, n, l in _r["branches"])
-                            st.session_state["extract_status"] = (
-                                f"✅ Extracted {len(_r['branches'])} compan"
-                                f"{'y' if len(_r['branches']) == 1 else 'ies'} in "
-                                f"{_r['seconds']} seconds<br>{_lines}"
-                                + "".join(f"<br>⚠️ {w}" for w in _r["warnings"])
-                                + ("<br>Next: ▶ Run Consolidation." if _is_grp else ""))
-                        except Exception as _e:
-                            _bar.empty()
-                            st.session_state["extract_status"] = f"❌ Error: {_e}"
+            from engines import tally_xml
+            if st.button("🔌 List companies open in Tally", key="btn_xml_list",
+                         width="stretch"):
+                with busy_overlay("Reading the company list from Tally…"):
+                    try:
+                        st.session_state["xml_companies"] = tally_xml.list_companies()
+                        st.session_state["xml_error"] = ""
+                    except Exception as _e:
+                        st.session_state["xml_companies"] = []
+                        st.session_state["xml_error"] = (
+                            "Tally is not answering on port 9400. Open Tally and check "
+                            f"F1 > Settings > Connectivity (Client/Server: Both). ({_e})")
+            _xcos = st.session_state.get("xml_companies") or []
+            if st.session_state.get("xml_error"):
+                st.error("❌ " + st.session_state["xml_error"])
+            elif not _xcos:
+                st.caption("🔌 List the companies first. Open them in Tally (Alt+F3).")
+            _is_grp = st.session_state.get("concern_type") == "Group Concern"
+            if _xcos and _is_grp:
+                st.info("🏢 **Group Concern:** tick every branch company. Untick a **group "
+                        "company**: it only repeats its members' vouchers.")
+                _xdef = company_info.default_company_selection(company_name, active_fy, _xcos)
+                _xpick = st.multiselect("Companies to extract (each one = a branch)",
+                                        _xcos, default=_xdef, key="xml_pick_multi")
+                _xoff = [c for c in _xcos if c not in _xdef]
+                if _xoff:
+                    st.caption("Not ticked (group company or not used last time): "
+                               + "; ".join(_xoff) + ". Tick it above if needed.")
+                _xrep = st.checkbox(
+                    "Replace previously extracted branches of this year", value=True,
+                    key="xml_replace",
+                    help="Removes this year's branch files that are not in this run. "
+                         "Previous-year files are kept.")
+            elif _xcos:
+                _xone = st.selectbox("Tally company to extract", _xcos, key="xml_pick_one")
+                _xpick, _xrep = [_xone], False
             else:
-                # Connect button
-                if st.button("🔌 Connect to Tally", key="btn_connect",
-                             width="stretch"):
-                    with busy_overlay("Connecting to Tally…"):
-                        success, message = extract_engine.test_connection()
-                        st.session_state["tally_connected"] = success
-                        st.session_state["tally_status_msg"] = message
-                        # Second check: what is Tally ACTUALLY holding right now? The
-                        # extraction has no date filter, so the open company + current
-                        # period decide what comes out.
-                        st.session_state["tally_info"] = (
-                            extract_engine.get_tally_status() if success else None)
-
-                # Connection status
-                if st.session_state.get("tally_connected"):
-                    st.markdown(
-                        '<div class="status-success">✅ Connected to Tally on port 9400</div>',
-                        unsafe_allow_html=True
-                    )
-
-                    _ti = st.session_state.get("tally_info") or {}
-                    _cos = _ti.get("companies") or []
-                    _pf, _pt = _ti.get("period_from", ""), _ti.get("period_to", "")
-                    _act, _multi = _ti.get("active_guess", ""), _ti.get("multi", False)
-
-                    # Cross-check the loaded period against the FY selected in the app.
-                    # Compare the FROM year and TO year separately — searching the whole
-                    # string is too loose (a 2024-25 period also contains "2025").
-                    def _year_of(s):
-                        for g in re.findall(r"\d{4}", str(s)):
-                            if 1990 <= int(g) <= 2100:
-                                return int(g)
-                        return None
-
-                    _fy_warn = ""
-                    _y_from, _y_to = _year_of(_pf), _year_of(_pt)
-                    _m = re.match(r"(\d{4})\D+(\d{2,4})", str(active_fy).strip()) if active_fy else None
-                    if _m and _y_from:
-                        _exp_from = int(_m.group(1))
-                        _e = _m.group(2)
-                        _exp_to = int(_e) if len(_e) == 4 else _exp_from + 1
-                        _bad = []
-                        if _y_from != _exp_from:
-                            _bad.append(f"starts in <b>{_y_from}</b> (expected {_exp_from})")
-                        if _y_to and _y_to != _exp_to:
-                            _bad.append(f"ends in <b>{_y_to}</b> (expected {_exp_to})")
-                        if _bad:
-                            _fy_warn = f"⚠️ Does not match the selected FY <b>{active_fy}</b>."
-
-                    _period = f"{_pf} → {_pt}" if _pf and _pt else (_pf or "—")
-                    # Tally can't say which loaded company is active, so name it only
-                    # when there's exactly one; otherwise list them rather than guess.
-                    if _act:
-                        _co_line = f"📂 Company: <b>{_act}</b>"
-                    elif _cos:
-                        _co_line = ("📂 Companies loaded: <b>" + "</b>, <b>".join(_cos)
-                                    + "</b><br><span style='font-size:12px;'>Keep only one open "
-                                      "so this can confirm which is being extracted.</span>")
-                    else:
-                        _co_line = "📂 Company: <b>—</b>"
-
-                    _bg, _br, _fg = ("#ffebee", "#c62828", "#b71c1c") if _fy_warn \
-                        else ("#e8f5e9", "#2e7d32", "#1b5e20") if _act \
-                        else ("#fff8e1", "#ffa000", "#e65100")
-                    st.markdown(f"""
-                    <div style="background:{_bg}; border-left:4px solid {_br};
-                                padding:10px 12px; border-radius:8px;
-                                color:{_fg}; font-size:13px; margin:8px 0; line-height:1.8;">
-                        {_co_line}<br>
-                        📅 Period: <b>{_period}</b>
-                        {('<br>' + _fy_warn) if _fy_warn else ''}
-                    </div>
-                    """, unsafe_allow_html=True)
-
-                elif "tally_connected" in st.session_state and \
-                        not st.session_state["tally_connected"]:
-                    st.markdown(
-                        '<div class="status-error">❌ Failed — Change Tally ODBC port to 9400</div>',
-                        unsafe_allow_html=True
-                    )
-
-                st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
-
-                # Company type is set on the company (creation / Manage) — shown here, not re-asked.
-                concern_type = st.session_state.get("concern_type", "Single Company")
-                _multi_mode = False
-                if concern_type == "Group Concern":
-                    _how = st.radio(
-                        "How to extract", ["All branches at once", "One branch at a time"],
-                        horizontal=True, key="extract_how",
-                        help="All branches at once: open every branch company together in Tally "
-                             "(needs LS_V5.tdl); each company becomes a branch, named after it. "
-                             "One branch at a time: open one branch, type its name, extract, repeat.")
-                    _multi_mode = _how == "All branches at once"
-                if _multi_mode:
-                    st.info("🏢 **Group Concern:** open all branch companies together in Tally, "
-                            "tick them below, extract once, then Consolidate. Untick a **group "
-                            "company**: it only repeats its members' vouchers.")
-                    _loaded = (st.session_state.get("tally_info") or {}).get("companies") or []
-                    if not st.session_state.get("tally_connected"):
-                        st.caption("🔌 Connect to Tally first to list the open companies.")
-                    elif not _loaded:
-                        st.warning("⚠️ No companies found in Tally.")
-                    _pick = st.multiselect("Companies to extract (each one = a branch)",
-                                           _loaded, key="multi_companies",
-                                           default=company_info.default_company_selection(
-                                               company_name, active_fy, _loaded) if _loaded else [])
-                    _old = extract_engine.list_existing_branches(company_name, active_fy) \
-                        if company_name and active_fy else []
-                    _gone = [b for b in _old
-                             if b.lower() not in {extract_engine.branch_file_stem(c).lower() for c in _pick}]
-                    _replace = st.checkbox(
-                        "Replace previously extracted branches of this year", value=True,
-                        key="multi_replace",
-                        help="Removes this year's branch files that are not in this run, so an "
-                             "old branch is not consolidated twice. Previous-year files are kept.")
-                    if _replace and _gone and _pick:
-                        st.caption("Will be removed: " + ", ".join(b.replace("_", " ") for b in _gone))
-                    if st.button("▶ Extract selected companies", key="btn_extract_multi", type="primary",
-                                 width="stretch"):
-                        if not company_name or not active_fy:
-                            st.error("⚠️ Please select a company and a tax year first.")
-                        elif not st.session_state.get("tally_connected"):
-                            st.error("⚠️ Please connect to Tally first.")
-                        elif not _pick:
-                            st.error("⚠️ Tick at least one company.")
-                        else:
-                            with busy_overlay("Extracting all branches from Tally…"):
-                                try:
-                                    _r = extract_engine.main_multi(company_name, active_fy, _pick,
-                                                                   replace_existing=_replace)
-                                    if _r["branches"]:
-                                        company_info.save_company_selection(
-                                            company_name, active_fy, _pick)
-                                    _lines = "<br>".join(
-                                        f"📁 {co}: {n:,} lines, {l:,} ledgers"
-                                        for co, _s, n, l in _r["branches"])
-                                    st.session_state["extract_status"] = (
-                                        f"✅ Extracted {len(_r['branches'])} branch(es) in "
-                                        f"{_r['seconds']} seconds<br>{_lines}"
-                                        + "".join(f"<br>⚠️ {w}" for w in _r["warnings"])
-                                        + "<br>Next: ▶ Run Consolidation.")
-                                except Exception as e:
-                                    st.session_state["extract_status"] = f"❌ Error: {e}"
-                    branch_name = ""
-                elif concern_type == "Group Concern":
-                    st.markdown(
-                        "<div style='background:#EEF2FF;border-left:4px solid #2F54EB;"
-                        "padding:6px 10px;border-radius:6px;font-size:12px;'>🏢 <b>Group Concern</b>"
-                        " — extract each branch separately (one branch per run), then Consolidate.</div>",
-                        unsafe_allow_html=True)
-                    branch_name = st.text_input(
-                        "Branch Name",
-                        placeholder="e.g. Bangalore, Mumbai, HO...",
-                        key="branch_extract")
+                _xpick, _xrep = [], False
+            _xupto = None
+            if active_fy:
+                import datetime as _dt
+                _y = int(str(active_fy)[:4])
+                _fy_end = _dt.date(_y + 1, 3, 31)
+                _xupto = st.date_input(
+                    "Data up to", value=min(_dt.date.today(), _fy_end),
+                    min_value=_dt.date(_y, 4, 1), max_value=_fy_end,
+                    format="DD/MM/YYYY", key=f"xml_upto_{active_fy}",
+                    help="Always from 01-Apr. For an internal audit pick the audit "
+                         "date; for the full year keep 31-Mar. Ledger closing balances "
+                         "are as at this date.")
+                st.caption(f"Extracts **01-Apr-{_y} to {_xupto:%d-%b-%Y}**, one month "
+                           "at a time. Choose the months to report on in **Report "
+                           "period** at the top.")
+            if _xcos and st.button("▶ Extract from Tally", key="btn_extract_xml",
+                                   type="primary", width="stretch"):
+                if not _xpick:
+                    st.error("⚠️ Choose at least one company.")
                 else:
-                    st.caption("🏢 Single Company. Change to *Group Concern* in **Manage companies** "
-                               "if this client has multiple branches.")
-                    branch_name = (company_name or "Main").strip().replace(" ", "_")
-
-                if not _multi_mode and st.button("▶ Run Extraction", key="btn_extract", type="primary",
-                                                 width="stretch"):
-                    if not company_name:
-                        st.markdown(
-                            '<div class="status-error">⚠️ Please select a company first.</div>',
-                            unsafe_allow_html=True
-                        )
-                    elif not active_fy:
-                        st.markdown(
-                            '<div class="status-error">⚠️ Please select a tax year first.</div>',
-                            unsafe_allow_html=True
-                        )
-                    elif not st.session_state.get("tally_connected"):
-                        st.markdown(
-                            '<div class="status-error">⚠️ Please connect to Tally first.</div>',
-                            unsafe_allow_html=True
-                        )
-                    elif not branch_name:
-                        st.markdown(
-                            '<div class="status-error">⚠️ Branch name is required.</div>',
-                            unsafe_allow_html=True
-                        )
-                    else:
-                        base_dir = str(paths.extracted_dir(company_name, active_fy))
-                        txn_file = os.path.join(
-                            base_dir,
-                            f"{branch_name.strip().replace(' ', '_')}_Transactions.csv"
-                        )
-                        if os.path.exists(txn_file):
-                            st.warning(
-                                f"⚠️ Data for '{branch_name}' exists. Will be overwritten."
-                            )
-                        with busy_overlay("Extracting data from Tally…"):
-                            try:
-                                time_taken = extract_engine.main(
-                                    company_name, active_fy, branch_name,
-                                    concern_type=st.session_state.get("concern_type", "Single Company")
-                                )
-                                st.session_state["extract_status"] = \
-                                    f"✅ Extracted in {time_taken} seconds"
-                                st.session_state["extract_branch"] = branch_name
-                            except Exception as e:
-                                st.session_state["extract_status"] = f"❌ Error: {e}"
+                    _bar = st.progress(0.0, text="Starting…")
+                    try:
+                        _r = extract_engine.main_xml(
+                            company_name, active_fy, _xpick,
+                            concern_type=st.session_state.get("concern_type", "Single Company"),
+                            replace_existing=_xrep, upto=_xupto,
+                            progress=lambda _t, _f: _bar.progress(_f, text=_t))
+                        _bar.empty()
+                        if _r["branches"]:   # remembered for the next run and auto-sync
+                            company_info.save_company_selection(company_name, active_fy, _xpick)
+                        _lines = "<br>".join(f"📁 {co}: {n:,} lines, {l:,} ledgers"
+                                             for co, _s, n, l in _r["branches"])
+                        st.session_state["extract_status"] = (
+                            f"✅ Extracted {len(_r['branches'])} compan"
+                            f"{'y' if len(_r['branches']) == 1 else 'ies'} in "
+                            f"{_r['seconds']} seconds<br>{_lines}"
+                            + "".join(f"<br>⚠️ {w}" for w in _r["warnings"])
+                            + ("<br>Next: ▶ Run Consolidation." if _is_grp else ""))
+                    except Exception as _e:
+                        _bar.empty()
+                        st.session_state["extract_status"] = f"❌ Error: {_e}"
 
             # Persistent extract status
             if "extract_status" in st.session_state:
@@ -2030,6 +2178,162 @@ if _page == "extract":
 
 
 # ── Page: Analysis ────────────────────────────────────────────────────────────
+# ── Analysis page: "Choose ledgers" pop-up ────────────────────────────────────
+_AN_KINDS = {"tds": "TDS ledgers", "gst": "GST ledgers"}
+
+
+@st.cache_data(show_spinner="Reading ledgers…", max_entries=4)
+def _an_selection_data(csv_paths, sig):
+    return tds_engine.selection_data(list(csv_paths))
+
+
+def _an_start(company, fy, csvs, opts):
+    """Open the pop-up on a working copy of the saved selections."""
+    ss = st.session_state
+    sig = tuple(os.path.getmtime(f) for f in csvs)
+    led, pt, par = _an_selection_data(tuple(csvs), sig)
+    tds, gst, exc, new = company_info.effective_tax_selection(company, fy, opts)
+    ss["an_led"], ss["an_pt"], ss["an_par"] = led, pt, par
+    ss["an_sel"] = {"tds": set(tds), "gst": set(gst)}
+    ss["an_exc"], ss["an_new"] = set(exc), {k: set(v) for k, v in new.items()}
+    ss["an_opts"] = {"tds": list(opts.get("tds_ledgers", [])),
+                     "gst": list(opts.get("gst_ledgers", []))}
+    for k in ("tds", "gst", "par"):
+        ss[f"an_find_{k}"] = ""
+    ss["an_show_tds"] = ss["an_show_gst"] = "All"
+    ss["an_show_par"] = "With TDS"
+    ss["an_nonce"] = ss.get("an_nonce", 0) + 1
+    ss["_an_show"] = True
+
+
+def _an_apply(kind, names, include):
+    """Include / leave out ledgers (kind tds/gst) or exclude / keep parties (kind par)."""
+    ss = st.session_state
+    target = ss["an_exc"] if kind == "par" else ss["an_sel"][kind]
+    for n in names:
+        if include:
+            target.add(n)
+            if kind == "tds":                                      # one ledger, one report
+                ss["an_sel"]["gst"].discard(n)
+        else:
+            target.discard(n)
+    ss["an_nonce"] += 1                                            # clears the ticks
+
+
+def _an_search(df, cols, text):
+    for w in text.lower().split():
+        m = False
+        for c in cols:
+            m = m | df[c].astype(str).str.lower().str.contains(w, regex=False)
+        df = df[m]
+    return df
+
+
+def _an_ledger_tab(kind):
+    ss = st.session_state
+    sel, new = ss["an_sel"][kind], ss["an_new"][kind]
+    led = ss["an_led"]
+    pool = set(ss["an_opts"][kind]) - (ss["an_sel"]["tds"] if kind == "gst" else set())
+    led = led[led["Ledger"].isin(pool)]
+    st.caption("Used by the TDS reports." if kind == "tds" else
+               "Used by GST analysis. Ledgers included for TDS are not shown here.")
+    c1, c2 = st.columns([3, 3])
+    find = c1.text_input("Search ledger or group", key=f"an_find_{kind}",
+                         placeholder="e.g. 194, then press Enter")
+    show = c2.radio("Show", ["All", "Included", "Left out", "New"], key=f"an_show_{kind}",
+                    horizontal=True)
+    v = _an_search(led, ["Ledger", "Tally group"], find)
+    if show == "Included":
+        v = v[v["Ledger"].isin(sel)]
+    elif show == "Left out":
+        v = v[~v["Ledger"].isin(sel)]
+    elif show == "New":
+        v = v[v["Ledger"].isin(new)]
+    v = v.reset_index(drop=True)
+    tbl = pd.DataFrame({
+        "Ledger": v["Ledger"],
+        "Included": v["Ledger"].map(lambda n: "✅" if n in sel else ""),
+        "New": v["Ledger"].map(lambda n: "🆕" if n in new else ""),
+        "Debits": v["Debits"].map(inr_plain), "Credits": v["Credits"].map(inr_plain),
+        "Entries": v["Entries"], "Tally group": v["Tally group"]})
+    ev = st.dataframe(tbl, hide_index=True, width="stretch", height=300,
+                      on_select="rerun", selection_mode="multi-row",
+                      key=f"an_tbl_{kind}_{ss['an_nonce']}_{show}_{find}",
+                      column_config={"Ledger": st.column_config.TextColumn(width="large"),
+                                     "Included": st.column_config.TextColumn(width="small"),
+                                     "New": st.column_config.TextColumn(width="small")})
+    names = [v["Ledger"].iloc[i] for i in ev.selection.rows if i < len(v)]
+    shown = list(v["Ledger"])
+    st.markdown(f"**{len(names)} ticked** of {len(v)} shown · "
+                f"**{len(sel & pool)} of {len(pool)}** "
+                f"ledgers included")
+    b = st.columns(4)
+    b[0].button("Include ticked", key=f"an_in_{kind}", width="stretch", disabled=not names,
+                on_click=_an_apply, args=(kind, names, True))
+    b[1].button("Leave out ticked", key=f"an_out_{kind}", width="stretch", disabled=not names,
+                on_click=_an_apply, args=(kind, names, False))
+    b[2].button("Include all shown", key=f"an_ina_{kind}", width="stretch", disabled=not shown,
+                on_click=_an_apply, args=(kind, shown, True))
+    b[3].button("Leave out all shown", key=f"an_outa_{kind}", width="stretch",
+                disabled=not shown, on_click=_an_apply, args=(kind, shown, False))
+
+
+def _an_party_tab():
+    ss = st.session_state
+    exc, par, pt = ss["an_exc"], ss["an_par"], ss["an_pt"]
+    tds = pt[pt["Ledger"].isin(ss["an_sel"]["tds"])].groupby("Party")["Amount"].sum()
+    st.caption("Excluded parties are left out of the TDS reports. "
+               "TDS = net credit to the included TDS ledgers on that party's vouchers.")
+    c1, c2 = st.columns([3, 3])
+    find = c1.text_input("Search party, PAN or group", key="an_find_par",
+                         placeholder="e.g. salary, then press Enter")
+    show = c2.radio("Show", ["With TDS", "Excluded", "All"], key="an_show_par",
+                    horizontal=True)
+    v = par.assign(_tds=par["Party"].map(tds).fillna(0.0))
+    v = _an_search(v, ["Party", "PAN", "Tally group"], find)
+    if show == "With TDS":
+        v = v[v["_tds"].abs() > 0.005]
+    elif show == "Excluded":
+        v = v[v["Party"].isin(exc)]
+    v = v.sort_values(["_tds", "Party"], ascending=[False, True]).reset_index(drop=True)
+    tbl = pd.DataFrame({
+        "Party": v["Party"],
+        "Excluded": v["Party"].map(lambda n: "🚫" if n in exc else ""),
+        "PAN": v["PAN"], "TDS": v["_tds"].map(lambda x: inr_plain(x) if abs(x) > 0.005 else ""),
+        "Entries": v["Entries"], "Tally group": v["Tally group"]})
+    ev = st.dataframe(tbl, hide_index=True, width="stretch", height=300,
+                      on_select="rerun", selection_mode="multi-row",
+                      key=f"an_tbl_par_{ss['an_nonce']}_{show}_{find}",
+                      column_config={"Party": st.column_config.TextColumn(width="large"),
+                                     "Excluded": st.column_config.TextColumn(width="small")})
+    names = [v["Party"].iloc[i] for i in ev.selection.rows if i < len(v)]
+    st.markdown(f"**{len(names)} ticked** of {len(v)} shown · **{len(exc)}** parties excluded")
+    b = st.columns(4)
+    b[0].button("Exclude ticked", key="an_px", width="stretch", disabled=not names,
+                on_click=_an_apply, args=("par", names, True))
+    b[1].button("Keep ticked", key="an_pk", width="stretch", disabled=not names,
+                on_click=_an_apply, args=("par", names, False))
+
+
+@st.dialog("⚙️ Choose ledgers", width="large")
+def _an_dialog(company, fy):
+    ss = st.session_state
+    t1, t2, t3 = st.tabs(["TDS ledgers", "GST ledgers", "Excluded parties"])
+    with t1:
+        _an_ledger_tab("tds")
+    with t2:
+        _an_ledger_tab("gst")
+    with t3:
+        _an_party_tab()
+    if st.button("💾 Save selection", type="primary", key="an_save"):
+        company_info.save_tds_selection(company, fy, sorted(ss["an_sel"]["tds"]))
+        company_info.save_gst_selection(company, fy, sorted(ss["an_sel"]["gst"]))
+        company_info.save_excluded_parties(company, fy, sorted(ss["an_exc"]))
+        company_info.save_selection_seen(company, fy, dict(ss["an_opts"]))
+        st.toast("Ledger selection saved.")
+        st.rerun()
+
+
 if _page == "analysis":
     st.markdown("""
     <div class="card">
@@ -2070,11 +2374,11 @@ if _page == "analysis":
             ],
             "GST_Analysis": ["GST_Analysis"],
         }
-        selected_groups = st.multiselect(
-            "Select Reports to Generate",
-            options=list(REPORT_GROUPS.keys()),
-            key="selected_report_groups"
-        )
+        st.markdown("**Reports to generate**")
+        selected_groups = [g for g, lbl, k in (
+            ("Basic reports for TDS analysis", "Basic reports for TDS analysis", "an_rep_tds"),
+            ("GST_Analysis", "GST analysis", "an_rep_gst"))
+            if st.checkbox(lbl, key=k)]
         selected_reports = []
         for _grp in selected_groups:
             selected_reports.extend(REPORT_GROUPS[_grp])
@@ -2105,7 +2409,11 @@ if _page == "analysis":
 
         # Winman holds the TDS actually deposited — needed only for the TDS
         # comparison. A GST-only run doesn't use it, so don't ask for it.
-        _needs_winman = "Final_Merged_Report" in selected_reports
+        _is_tds = "Final_Merged_Report" in selected_reports
+        _no_winman = _is_tds and st.checkbox(
+            "Run without Winman", key="an_no_winman",
+            help="TDS deposited is taken as nil. No file is needed.")
+        _needs_winman = _is_tds and not _no_winman
         uploaded_winman = None
         if _needs_winman:
             uploaded_winman = st.file_uploader(
@@ -2121,7 +2429,7 @@ if _page == "analysis":
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 key="btn_winman_template"
             )
-        elif selected_reports:
+        elif selected_reports and not _is_tds:
             st.caption("ℹ️ Winman TDS register not needed for the selected report(s).")
 
     # ── DIVIDER ───────────────────────────────────────────────────────────────
@@ -2151,79 +2459,36 @@ if _page == "analysis":
             with open(filter_json_path) as f:
                 filter_options = json.load(f)
 
+        selected_gst_ledgers = None
         if filter_options:
-            try:
-                preview_data = pd.DataFrame({
-                    '$Particulars'  : filter_options.get('tds_ledgers', []),
-                    '$Led_BaseGroup': ['Duties & Taxes'] * len(
-                        filter_options.get('tds_ledgers', [])),
-                    '$Party_LedName': filter_options.get('party_names', [])[:len(
-                        filter_options.get('tds_ledgers', []))],
-                    '$Led_Group'    : [''] * len(
-                        filter_options.get('tds_ledgers', []))
-                })
+            selected_tds_ledgers, selected_gst_ledgers, excluded_parties, _an_new = \
+                company_info.effective_tax_selection(company_name, active_fy, filter_options)
+            _n_t = len(filter_options.get("tds_ledgers", []))
+            _n_g = len(set(filter_options.get("gst_ledgers", [])) - set(selected_tds_ledgers))
+            st.markdown(
+                f"**Ledgers used** · TDS: **{len(selected_tds_ledgers)} of {_n_t}** · "
+                f"GST: **{len(selected_gst_ledgers)} of {_n_g}** · "
+                f"Parties excluded: **{len(excluded_parties)}**")
+            _new_all = sorted(set(_an_new["tds"]) | set(_an_new["gst"]))
+            if _new_all:
+                _lbl = [n + (" (left out)" if n not in selected_tds_ledgers
+                             and n not in selected_gst_ledgers else "")
+                        for n in _new_all]
+                st.warning(f"🆕 {len(_new_all)} tax ledger(s) added since the selection was last "
+                           f"saved: {', '.join(_lbl[:5])}" + (" …" if len(_lbl) > 5 else "")
+                           + ". Open **Choose ledgers** to review them.")
+            st.button("⚙️ Choose ledgers", key="an_choose", disabled=not auto_csv_paths,
+                      on_click=_an_start,
+                      args=(company_name, active_fy, auto_csv_paths, filter_options))
+            if st.session_state.pop("_an_show", False):
+                _an_dialog(company_name, active_fy)
+        elif company_name and active_fy:
+            st.caption("Ledger lists appear after consolidation.")
 
-                # TDS Ledger multiselect
-                if filter_options:
-                    tds_ledger_options = filter_options.get('tds_ledgers', [])
-                    select_all_tds = st.checkbox(
-                        "Select All TDS Ledgers",
-                        key="select_all_tds"
-                    )
-                    saved_tds = company_info.get_tds_selection(company_name, active_fy)
-                    default_tds = [x for x in saved_tds if x in tds_ledger_options] or tds_ledger_options
-                    if select_all_tds:
-                        st.session_state["selected_tds_ledgers"] = tds_ledger_options
-                    selected_tds_ledgers = st.multiselect(
-                        "Select TDS Ledgers to Include",
-                        options=tds_ledger_options,
-                        default=st.session_state.get("selected_tds_ledgers", default_tds),
-                        key="selected_tds_ledgers"
-                    )
-
-                # Party exclusion
-                if filter_options:
-                    party_options = filter_options.get('party_names', [])
-                    saved_excluded = company_info.get_excluded_parties(company_name, active_fy)
-                    default_excluded = [x for x in saved_excluded if x in party_options]
-                    excluded_parties = st.multiselect(
-                        "Exclude Party Ledger Names (optional)",
-                        options=party_options,
-                        default=default_excluded,
-                        key="excluded_parties"
-                    )
-
-            except Exception as e:
-                st.markdown(
-                    f'<div class="status-error">⚠️ Could not load filters: {e}</div>',
-                    unsafe_allow_html=True
-                )
-                
         # Final Merged Report uses ALL expenses by default — no selection UI shown.
         if "Final_Merged_Report" in selected_reports and filter_options:
-            try:
-                selected_expenses = filter_options.get('expenses', [])
-            except Exception as e:
-                st.markdown(
-                    f'<div class="status-error">⚠️ Could not load expenses: {e}</div>',
-                    unsafe_allow_html=True
-                )
+            selected_expenses = filter_options.get('expenses', [])
 
-        st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
-        # GST Ledger selection — only when GST_Analysis selected
-        if "GST_Analysis" in selected_reports and filter_options:
-            gst_ledger_options = filter_options.get('gst_ledgers', [])
-            saved_gst = company_info.get_gst_selection(company_name, active_fy)
-            default_gst = [x for x in saved_gst if x in gst_ledger_options] or gst_ledger_options
-            select_all_gst = st.checkbox("Select All GST Ledgers", key="select_all_gst")
-            selected_gst_ledgers = st.multiselect(
-                "Select GST Ledgers",
-                options=gst_ledger_options,
-                default=gst_ledger_options if select_all_gst else default_gst,
-                key="selected_gst_ledgers"
-            )
-        
-       
         st.markdown("<hr style='margin:8px 0;'>", unsafe_allow_html=True)
 
         # Run button
@@ -2254,6 +2519,10 @@ if _page == "analysis":
                     '<div class="status-error">⚠️ Please upload Winman Excel file.</div>',
                     unsafe_allow_html=True
                 )
+            elif filter_options and "Final_Merged_Report" in selected_reports and not selected_tds_ledgers:
+                st.error("⚠️ No TDS ledger is included. Open Choose ledgers.")
+            elif filter_options and "GST_Analysis" in selected_reports and not selected_gst_ledgers:
+                st.error("⚠️ No GST ledger is included. Open Choose ledgers.")
             elif "Final_Merged_Report" in selected_reports and not selected_expenses:
                 st.markdown(
                     '<div class="status-error">⚠️ Please select at least one expense.</div>',
@@ -2274,15 +2543,6 @@ if _page == "analysis":
 
                 with busy_overlay("Running analysis…"):
                     try:
-                        company_info.save_tds_selection(
-                            company_name, active_fy,
-                            st.session_state.get("selected_tds_ledgers", [])
-                        )
-                        if "GST_Analysis" in selected_reports:
-                            company_info.save_gst_selection(
-                                company_name, active_fy,
-                                st.session_state.get("selected_gst_ledgers", [])
-                            )
                         tds_engine.main(
                             selected_reports=selected_reports,
                             input_files=temp_csv_paths,
@@ -2292,7 +2552,8 @@ if _page == "analysis":
                             selected_expenses=selected_expenses,
                             selected_tds_ledgers=selected_tds_ledgers,
                             excluded_parties=excluded_parties,
-                            selected_gst_ledgers=st.session_state.get("selected_gst_ledgers", [])
+                            selected_gst_ledgers=selected_gst_ledgers,
+                            without_winman=_no_winman
                         )
                         # Cleanup temp files
                         if temp_winman and os.path.exists(temp_winman):
@@ -2628,26 +2889,24 @@ if _page == "scrutiny":
             st.success("✅ File uploaded and saved.")
 
     elif ob_mode == "Extract from Tally":
-        ob_branch = st.text_input(
-            "Branch Name",
-            placeholder="e.g. HO, Bangalore...",
-            key="ob_branch"
-        )
-        if st.button("▶ Extract Previous Year Master", key="btn_extract_prev",
-                     width="content"):
-            if not company_name:
-                st.error("⚠️ Select company first.")
-            elif not ob_branch:
-                st.error("⚠️ Enter branch name.")
+        st.caption("Reads last year's closing balances (as at 31-March). Open last year's company "
+                   "in Tally, or this year's if its books also hold last year.")
+        _ob_grp = st.session_state.get("concern_type") == "Group Concern"
+        _ob_pick = _tally_company_pick("ob", company_name, active_fy, -1, _ob_grp)
+        if st.button("▶ Extract last year's balances", key="btn_extract_prev", width="content"):
+            if not _ob_pick:
+                st.error("⚠️ List the open companies and choose at least one.")
             else:
-                with busy_overlay("Extracting previous year master…"):
+                with busy_overlay("Reading last year's closing balances…"):
                     try:
                         from engines import extract_engine as ee
-                        out = ee.extract_prev_year_master(
-                            company_name, active_fy, ob_branch,
-                            concern_type=st.session_state.get("concern_type", "Single Company")
-                        )
-                        st.session_state["prev_extract_status"] = f"✅ Saved: {out}"
+                        _r = ee.extract_prev_year(
+                            company_name, active_fy, _ob_pick,
+                            st.session_state.get("concern_type", "Single Company"))
+                        st.session_state["prev_extract_status"] = (
+                            ("✅ " if _r["branches"] else "❌ ") + "Last year's closing balances read: "
+                            + ("; ".join(f"{a}: {n:,} ledgers" for a, n in _r["branches"]) or "none")
+                            + "".join(f"<br>⚠️ {w}" for w in _r["warnings"]))
                     except Exception as e:
                         st.session_state["prev_extract_status"] = f"❌ {e}"
 
@@ -3789,11 +4048,12 @@ if _page == "viewer":
                             st.info("No Sales data available.")
                         else:
                             s1, s2 = st.columns(2)
+                            # Net Sales already adds the voucher columns: never count it twice.
                             amt_cols = [c for c in filtered_sal.columns
-                                       if c not in ['PartyLedgerName', '$Led_PAN']]
+                                       if c not in ['PartyLedgerName', '$Led_PAN', 'Net Sales']]
                             total_sales = filtered_sal[amt_cols].sum().sum() \
                                 if amt_cols else 0
-                            summary_card(s1, "Total Sales",
+                            summary_card(s1, "Net Sales",
                                         indian_format(total_sales), "#2F54EB")
 
                             def fmt_sal(styler):
@@ -4536,82 +4796,40 @@ if _page == "msme":
                     _last = _due.max()
                     st.caption(
                         "These bills' 15/45-day limit expires **next year** — not disallowed "
-                        "now. Open the **next-year** company in Tally, set the period from "
-                        f"**01-Apr** to at least "
-                        f"**{_last.strftime('%d-%m-%Y') if pd.notna(_last) else 'the last due date'}**, "
-                        "then click below. We pull Sundry Creditor lines and check (FIFO) "
-                        "whether each bill was paid by its due date. Flag only.")
-
-                    _vb = ""
-                    _ny_multi = _is_group and st.radio(
-                        "How to extract", ["All branches at once", "One branch at a time"],
-                        horizontal=True, key="msme_verify_how",
-                        help="All branches at once: open every branch's next-year company "
-                             "together in Tally (needs LS_V5.tdl). One branch at a time: open "
-                             "one, type its name, extract, repeat.") == "All branches at once"
-                    if _ny_multi:
-                        st.caption("**Group concern:** open every branch's **next-year** company "
-                                   "together in Tally (same period from 01-Apr), list them, untick "
-                                   "a group company, and extract once. Payments are pooled by "
-                                   "party across branches.")
-                        if st.button("🔌 List companies open in Tally", key="btn_msme_ny_list"):
-                            from engines import extract_engine
-                            _ts = extract_engine.get_tally_status()
-                            st.session_state["msme_ny_companies"] = _ts.get("companies") or []
-                            if not _ts.get("ok"):
-                                st.error(f"❌ {_ts.get('error') or 'Could not read Tally.'}")
-                        _ny_cos = st.session_state.get("msme_ny_companies") or []
-                        _ny_pick = st.multiselect("Next-year companies to extract (each one = a branch)",
-                                                  _ny_cos, default=_ny_cos, key="msme_ny_pick")
-                        if st.button("📥 Extract next-year payments of selected companies & verify",
-                                     key="btn_msme_verify_multi", type="primary", width="stretch"):
-                            if not _ny_pick:
-                                st.error("⚠️ List the open companies and tick at least one.")
-                            else:
-                                try:
-                                    from engines import extract_engine
-                                    _r = extract_engine.extract_msme_verify_multi(
-                                        company_name, cur_fy, _ny_pick)
-                                    st.session_state["msme_verify_done"] = True
-                                    st.session_state["msme_verify_msg"] = (
-                                        "✅ Extracted & verified: " + "; ".join(
-                                            f"{c}: {n} creditor line(s)" for c, n in _r["branches"]),
-                                        _r["warnings"])
-                                    st.rerun()
-                                except Exception as e:
-                                    st.error(f"❌ {e}")
-                        _vm = st.session_state.get("msme_verify_msg")
-                        if _vm:
-                            st.success(_vm[0])
-                            for _w in _vm[1]:
-                                st.warning(f"⚠️ {_w}")
-                    elif _is_group:
-                        st.caption("**Group concern:** open EACH branch's next-year "
-                                   "company in Tally, type its branch name, and extract "
-                                   "once per branch — they accumulate (same names as on the Extract page).")
-                        _vb = st.text_input("Branch Name (next-year company open in Tally)",
-                                            placeholder="e.g. Bangalore, Mumbai, HO...",
-                                            key="msme_verify_branch")
-                        _done_b = msme_engine.list_verify_branches(company_name, cur_fy)
-                        if _done_b:
-                            st.caption(f"Branches extracted so far: **{', '.join(_done_b)}**")
-
-                    if not _ny_multi and st.button(
-                            "📥 Extract next-year payments from Tally & verify",
-                            key="btn_msme_verify", type="primary", width="stretch"):
-                        if _is_group and not _vb.strip():
-                            st.error("⚠️ Enter the branch name of the next-year company open in Tally.")
+                        "now. Open the **next-year** company in Tally (or this year's if its books "
+                        "continue). Payments to creditors are read from 01-Apr up to the date below "
+                        "and checked (FIFO) against each due date. Flag only. Last due date: "
+                        f"**{_last.strftime('%d-%m-%Y') if pd.notna(_last) else '—'}**.")
+                    import datetime as _dt
+                    _ny = int(str(cur_fy)[:4]) + 1
+                    _lo, _hi = _dt.date(_ny, 4, 1), _dt.date(_ny + 1, 3, 31)
+                    _ny_pick = _tally_company_pick("msme_ny", company_name, cur_fy, 1, _is_group)
+                    _ny_upto = st.date_input(
+                        "Payments up to", min_value=_lo, max_value=_hi, format="DD/MM/YYYY",
+                        value=max(_lo, min(_last.date() if pd.notna(_last) else _hi,
+                                           _dt.date.today(), _hi)), key=f"msme_ny_upto_{cur_fy}")
+                    if st.button("📥 Extract next-year payments from Tally & verify",
+                                 key="btn_msme_verify", type="primary", width="stretch"):
+                        if not _ny_pick:
+                            st.error("⚠️ List the open companies and choose at least one.")
                         else:
                             try:
                                 from engines import extract_engine
-                                _, n = extract_engine.extract_msme_verify(
-                                    company_name, cur_fy, _vb.strip() or None)
-                                st.session_state["msme_verify_done"] = True
-                                _bsfx = f" for branch '{_vb.strip()}'" if _vb.strip() else ""
-                                st.success(f"✅ Extracted {n} creditor line(s){_bsfx} & verified.")
+                                _r = extract_engine.extract_msme_verify(
+                                    company_name, cur_fy, _ny_pick, _ny_upto,
+                                    "Group Concern" if _is_group else "Single Company")
+                                st.session_state["msme_verify_msg"] = (
+                                    "; ".join(f"{c}: {n} creditor line(s)" for c, n in _r["branches"]),
+                                    _r["warnings"])
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"❌ {e}")
+                    _vm = st.session_state.pop("msme_verify_msg", None)
+                    if _vm:
+                        if _vm[0]:
+                            st.success(f"✅ Extracted & verified: {_vm[0]}")
+                        for _w in _vm[1]:
+                            st.warning(f"⚠️ {_w}")
 
                     # Merge next-year verdict (if a verify extract exists)
                     _vtxn = msme_engine.load_verify_txn(company_name, cur_fy)

@@ -131,7 +131,7 @@ def sync_company(company, today=None, rerun_scrutiny=False, log=print, settings=
             raise RuntimeError("No tax year created for this company.")
         picks = [n for n in company_info._load_list(company, fy, "tally_companies.json") if n]
         if not picks:
-            raise RuntimeError("Extract it once by hand with Tally XML first, so the app "
+            raise RuntimeError("Extract it once by hand first, so the app "
                                "knows which Tally company to use.")
         open_cos = tally_xml.list_companies()
         missing = [n for n in picks if n not in open_cos]

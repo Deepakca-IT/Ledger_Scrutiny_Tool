@@ -154,7 +154,7 @@ def reapply_rates_from_word_rules(company_name: str, fy: str):
         if section and section in section_rate_map:
             saved[ledger]['rate'] = section_rate_map[section]
 
-    save_rules(company_name, saved)
+    save_rules(company_name, fy, saved)
 
 
 # ── System Sections ───────────────────────────────────────────────────────────

@@ -1,10 +1,10 @@
-"""Offline test of the multi-company extraction (LS_V5.tdl tables) + consolidation.
+"""Offline test of the Tally extraction (XML) + consolidation + auto-sync.
 
 Run: python\\python.exe -B tests\\multi_extract_test.py
-A fake Tally ODBC returns made-up data for three loaded companies: two branches
+A fake Tally XML server returns made-up data for three loaded companies: two branches
 and a group company that repeats branch A. Everything happens in a temp folder.
 """
-import os, re, shutil, sys, tempfile
+import os, shutil, sys, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,43 +56,9 @@ def stock_rows(prefix):
 
 GRP = [["Indirect Expenses", 1, 0], ["Bank Accounts", 0, 0], ["Sundry Creditors", 0, 0],
        ["Purchase Accounts", 1, 1]]
+SHIFT = {}                          # company -> its vouchers are this many years later
 DATA = {A: "A", B: "B", G: "A"}     # the group company repeats branch A
-ACTIVE = A                          # what DB_Mini / Ledger / Groups return
 
-
-class FakeCnxn:
-    def close(self):
-        pass
-
-
-def fake_read_sql(sql, cnxn):
-    s = " ".join(sql.split())
-    if "FROM DB_Mini_Multi" in s:
-        full = pd.DataFrame([[c] + r for c, p in DATA.items() for r in txn_rows(p)],
-                            columns=["$CompanyName"] + TXN)
-        want = [c.strip() for c in s[len("SELECT "):s.index(" FROM")].split(",")]
-        return full[want]
-    if "FROM Ledger_Multi" in s:
-        return pd.DataFrame([[c] + r for c, p in DATA.items() for r in led_rows(p)],
-                            columns=list("abcdefghi"))
-    if "FROM Stock_Closing_Multi" in s:
-        return pd.DataFrame([[c] + r for c, p in DATA.items() for r in stock_rows(p)],
-                            columns=list("abcde"))
-    if "FROM Stock_Closing" in s:
-        return pd.DataFrame(stock_rows(DATA[ACTIVE]), columns=list("abcd"))
-    if "FROM Groups_Multi" in s:
-        return pd.DataFrame([[c] + r for c in DATA for r in GRP], columns=list("abcd"))
-    if re.search(r"FROM DB_Mini\b", s):
-        return pd.DataFrame(txn_rows(DATA[ACTIVE]), columns=TXN)
-    if "FROM Ledger" in s:
-        return pd.DataFrame(led_rows(DATA[ACTIVE]), columns=list("abcdefgh"))
-    if "FROM Groups" in s:
-        return pd.DataFrame(GRP, columns=list("abc"))
-    raise AssertionError("unexpected SQL: " + s)
-
-
-ee.pyodbc.connect = lambda *a, **k: FakeCnxn()
-ee.pd.read_sql = fake_read_sql
 ok = True
 
 
@@ -102,83 +68,10 @@ def check(cond, msg):
     print(("PASS " if cond else "FAIL ") + msg)
 
 
-CO, FY = "Test Group", "2025-26"
-xd = paths.extracted_dir(CO, FY)
-xd.mkdir(parents=True, exist_ok=True)
-# Left-overs: an old one-at-a-time branch, and a previous-year master that must stay.
-(xd / "Old_Branch_Transactions.csv").write_text("x\n")
-(xd / "Old_Branch_MasterData.csv").write_text("x\n")
-pd.DataFrame(led_rows("A"), columns=['$Name', '$_PrimaryGroup', '$Parent', '$OpeningBalance',
-             '$ClosingBalance', '$_PrevYearBalance', '$_PartyGSTIN1', '$PAN']).to_csv(
-    xd / f"PrevYear_{ee.branch_file_stem(A)}_MasterData.csv", index=False)
-
-# 1. Group company ticked by mistake -> warning
-r = ee.main_multi(CO, FY, [A, B, G], replace_existing=False)
-check(len(r["branches"]) == 3 and any("same vouchers" in w for w in r["warnings"]),
-      "group company ticked -> duplicate warning")
-
-# 2. Proper run: two branches, old branch files replaced, previous year kept
-r = ee.main_multi(CO, FY, [A, B])
-check(not r["warnings"] and [b[2] for b in r["branches"]] == [4, 4], "two branches, 4 lines each")
-names = sorted(p.name for p in xd.iterdir())
-check("Old_Branch_Transactions.csv" not in names and "Old_Branch_MasterData.csv" not in names
-      and f"PrevYear_{ee.branch_file_stem(A)}_MasterData.csv" in names,
-      "old branch files removed, previous-year file kept")
-
-# 3. Same output as today's one-branch run of the same company
-stem = ee.branch_file_stem(A)
-multi_t = pd.read_csv(xd / f"{stem}_Transactions.csv")
-multi_m = pd.read_csv(xd / f"{stem}_MasterData.csv")
-ee.main(CO, FY, "SingleRun", concern_type="Group Concern")
-one_t = pd.read_csv(xd / "SingleRun_Transactions.csv")
-one_m = pd.read_csv(xd / "SingleRun_MasterData.csv")
-check(multi_t.equals(one_t), "transactions identical to a one-branch run")
-check(multi_m.equals(one_m), "ledger master identical to a one-branch run")
-check((xd / "SingleRun_Stock.csv").exists(), "one-branch run also saves month-wise stock")
-for f in ("SingleRun_Transactions.csv", "SingleRun_MasterData.csv", "SingleRun_Stock.csv"):
-    (xd / f).unlink()
-
-# 4. Consolidation keeps the full branch names and ignores the previous year
-ce.main(CO, FY)
-cd = paths.consolidated_dir(CO, FY)
-ct = pd.concat(pd.read_csv(p) for p in cd.glob("Transactions_*.csv"))
-cm = pd.read_csv(cd / "Conso_MasterData.csv")
-want = {A, B}
-check(set(ct["Branch"]) == want, f"consolidated branches = {sorted(set(ct['Branch']))}")
-check(set(cm["Branch"]) == want and len(cm) == 10, "consolidated master: 2 branches, no previous year")
-
-# 4b. Month-wise stock: one file per branch, stock ledgers only, blank = nil
-for co in (A, B):
-    sf = xd / f"{ee.branch_file_stem(co)}_Stock.csv"
-    s = pd.read_csv(sf) if sf.exists() else pd.DataFrame()
-    check(len(s) == 2 and set(s["LedName"]) == {f"{DATA[co]} Closing Stock"}
-          and s["StockAmount"].iloc[0] == -1500.0 and pd.isna(s["StockAmount"].iloc[1]),
-          f"stock file for {DATA[co]} (blank amount kept blank)")
-import dashboard_engine as de  # noqa: E402
-stk = de.load_stock(CO, FY)
-stk_a = de.load_stock(CO, FY, A)
-check(stk.get("2025-04") == 3000 and stk.get("2025-05") == 3000 and stk_a.get("2025-04") == 1500,
-      "dashboard stock: all branches 3000 in Apr, blank May carries Apr, branch A alone 1500")
-check(ce.get_branch_name("HO_Mumbai_MasterData.csv") == "HO Mumbai", "multi-word branch name kept")
-
-# 5. MSME next-year verification, all branches at once
-import msme_engine  # noqa: E402
-md = paths.msme_dir(CO, FY)
-md.mkdir(parents=True, exist_ok=True)
-(md / "msme_verify_Old.csv").write_text("x\n")
-r = ee.extract_msme_verify_multi(CO, FY, [A, B])
-check([n for _, n in r["branches"]] == [1, 1] and not r["warnings"],
-      "MSME verify: 1 creditor line per branch")
-check(sorted(p.name for p in md.glob("msme_verify*.csv"))
-      == sorted(f"msme_verify_{ee.branch_file_stem(c)}.csv" for c in (A, B)),
-      "MSME verify: one file per branch, old file removed")
-vt = msme_engine.load_verify_txn(CO, FY)
-check(set(vt["Branch"]) == {A, B} and len(vt) == 2, "MSME verify files read back with branch names")
-r = ee.extract_msme_verify_multi(CO, FY, [A, G])
-check(any("same vouchers" in w for w in r["warnings"]), "MSME verify: group company warning")
-
-# 6. XML extraction (recommended path) against a fake Tally XML server
+# Fake Tally XML server
 import re as _re  # noqa: E402
+from datetime import datetime  # noqa: E402
+from html import unescape as html_unescape  # noqa: E402
 from engines import tally_xml as tx  # noqa: E402
 
 
@@ -205,6 +98,7 @@ def fake_post(xml, timeout=0):
         rows = []
         for r in txn_rows(p):
             d = datetime.strptime(r[3], "%Y-%m-%d")
+            d = d.replace(year=d.year + SHIFT.get(co, 0))
             if d.strftime("%b-%Y") == datetime.strptime(d_from, "%d-%b-%Y").strftime("%b-%Y"):
                 rows.append([r[0], r[1], r[2], f"{d.day}-{d:%b-%y}", r[4], r[5], r[6],
                              _amt(r[7])] + r[8:])
@@ -220,36 +114,169 @@ def fake_post(xml, timeout=0):
     raise AssertionError("unexpected XML request")
 
 
-from datetime import datetime  # noqa: E402
-from html import unescape as html_unescape  # noqa: E402
 tx.post = fake_post
 tx.is_running = lambda timeout=5: True
-check(tx.list_companies() == list(DATA), "XML: company list parsed")
+check(tx.list_companies() == list(DATA), "company list parsed")
+
+
+CO, FY = "Test Group", "2025-26"
+xd = paths.extracted_dir(CO, FY)
+xd.mkdir(parents=True, exist_ok=True)
+# Left-overs: an old one-at-a-time branch, and a previous-year master that must stay.
+(xd / "Old_Branch_Transactions.csv").write_text("x\n")
+(xd / "Old_Branch_MasterData.csv").write_text("x\n")
+pd.DataFrame(led_rows("A"), columns=['$Name', '$_PrimaryGroup', '$Parent', '$OpeningBalance',
+             '$ClosingBalance', '$_PrevYearBalance', '$_PartyGSTIN1', '$PAN']).to_csv(
+    xd / f"PrevYear_{ee.branch_file_stem(A)}_MasterData.csv", index=False)
+
+# 0. Vouchers without a party name (journals): one party is filled in, one expense against two
+# parties is split by amount, several expenses are marked for checking.
+def _jv(vid, *legs):
+    return [[vid, "", vid, "2025-06-01", "Journal", "Journal", n, amt, g, g, g, "", "", ""] for n, g, amt in legs]
+
+
+_j = pd.DataFrame(_jv("91", ("Rent", "Indirect Expenses", -100.0), ("Ram", "Sundry Creditors", 100.0))
+                  + _jv("92", ("Rent", "Indirect Expenses", -300.0), ("Ram", "Sundry Creditors", 100.0),
+                        ("Raj", "Sundry Creditors", 200.0))
+                  + _jv("93", ("Rent", "Indirect Expenses", -50.0), ("Fees", "Indirect Expenses", -50.0),
+                        ("Ram", "Sundry Creditors", 40.0), ("Raj", "Sundry Creditors", 60.0)), columns=TXN)
+_d = ee.derive_party_ledger(_j, {"Ram": {"$PAN": "ABCDE1234F"}})
+_v = {k: g for k, g in _d.groupby("$VoucherId")}
+check(set(_v["91"]["$Party_LedName"]) == {"Ram"} and set(_v["91"]["$Party_Flag"]) == {"DERIVED"}, "blank party: single party filled in")
+_s = _v["92"][_v["92"]["$Particulars"] == "Rent"]
+check(dict(zip(_s["$Party_LedName"], _s["$Amount"].abs())) == {"Ram": 100.0, "Raj": 200.0}, "blank party: expense split over two parties")
+check(set(_v["93"]["$Party_Flag"]) == {"AMBIGUOUS"}, "blank party: several expenses marked for checking")
+
+# 1. Group company ticked by mistake -> warning
+r = ee.main_xml(CO, FY, [A, B, G], "Group Concern", replace_existing=False)
+check(len(r["branches"]) == 3 and any("same vouchers" in w for w in r["warnings"]),
+      "group company ticked -> duplicate warning")
+
+# 2. Proper run: two branches, old branch files replaced, previous year kept
+r = ee.main_xml(CO, FY, [A, B], "Group Concern")
+check(not r["warnings"] and [b[2] for b in r["branches"]] == [4, 4], "two branches, 4 lines each")
+names = sorted(p.name for p in xd.iterdir())
+check("Old_Branch_Transactions.csv" not in names and "Old_Branch_MasterData.csv" not in names
+      and f"PrevYear_{ee.branch_file_stem(A)}_MasterData.csv" in names,
+      "old branch files removed, previous-year file kept")
+
+# 3. Signs, dates and masters as saved
+xa = pd.read_csv(xd / f"{ee.branch_file_stem(A)}_Transactions.csv")
+xm = pd.read_csv(xd / f"{ee.branch_file_stem(A)}_MasterData.csv")
+check(xa["$Amount"].tolist() == [-5000.0, 5000.0, 11800.0, -11800.0]
+      and xa["$Date"].tolist() == ["2025-04-10"] * 2 + ["2025-05-01"] * 2, "signs and dates kept")
+check(xm["$ClosingBalance"].tolist() == [-5000.0, 25000.0, 11800.0, -11800.0, -1000.0]
+      and xm["$Nature_Led"].tolist() == ["PL", "BS", "BS", "PL", "BS"], "ledger master kept")
+one = "Test Single"
+paths.ensure_year(one, FY)
+ee.main_xml(one, FY, [B], "Single Company")
+check((paths.consolidated_dir(one, FY) / "Transactions_1.csv").exists()
+      and (paths.consolidated_dir(one, FY) / "Conso_MasterData.csv").exists(),
+      "single company written straight to consolidated")
+
+# 4. Consolidation keeps the full branch names and ignores the previous year
+ce.main(CO, FY)
+cd = paths.consolidated_dir(CO, FY)
+ct = pd.concat(pd.read_csv(p) for p in cd.glob("Transactions_*.csv"))
+cm = pd.read_csv(cd / "Conso_MasterData.csv")
+want = {A, B}
+check(set(ct["Branch"]) == want, f"consolidated branches = {sorted(set(ct['Branch']))}")
+check(set(cm["Branch"]) == want and len(cm) == 10, "consolidated master: 2 branches, no previous year")
+
+# 4b. Month-wise stock: one file per branch, stock ledgers only, blank = nil
+for co in (A, B):
+    sf = xd / f"{ee.branch_file_stem(co)}_Stock.csv"
+    s = pd.read_csv(sf) if sf.exists() else pd.DataFrame()
+    check(len(s) == 2 and set(s["LedName"]) == {f"{DATA[co]} Closing Stock"}
+          and s["StockAmount"].iloc[0] == -1500.0 and pd.isna(s["StockAmount"].iloc[1]),
+          f"stock file for {DATA[co]} (blank amount kept blank)")
+import dashboard_engine as de  # noqa: E402
+stk = de.load_stock(CO, FY)
+stk_a = de.load_stock(CO, FY, A)
+check(stk.get("2025-04") == 3000 and stk.get("2025-05") == 3000 and stk_a.get("2025-04") == 1500,
+      "dashboard stock: all branches 3000 in Apr, blank May carries Apr, branch A alone 1500")
+check(ce.get_branch_name("HO_Mumbai_MasterData.csv") == "HO Mumbai", "multi-word branch name kept")
+
+# 5. MSME next-year verification: next year's companies, 1-Apr up to the chosen date
+from datetime import date as _d  # noqa: E402
+import company_info  # noqa: E402
+import msme_engine  # noqa: E402
+A27, B27 = A.replace("2025-26", "2026-27"), B.replace("2025-26", "2026-27")
+DATA.update({A27: "A", B27: "B"}); SHIFT.update({A27: 1, B27: 1})
+md = paths.msme_dir(CO, FY)
+md.mkdir(parents=True, exist_ok=True)
+(md / "msme_verify_Old.csv").write_text("x\n")
+r = ee.extract_msme_verify(CO, FY, [A], _d(2026, 5, 15), "Group Concern")
+check(not r["branches"] and r["warnings"] and (md / "msme_verify_Old.csv").exists(),
+      "MSME verify: this year's company has nothing next year -> warned, old file kept")
+r = ee.extract_msme_verify(CO, FY, [A27, B27], _d(2026, 5, 15), "Group Concern")
+check([n for _, n in r["branches"]] == [1, 1] and not r["warnings"],
+      "MSME verify: 1 creditor line per branch")
+check(sorted(p.name for p in md.glob("msme_verify*.csv"))
+      == sorted(f"msme_verify_{ee.branch_file_stem(c)}.csv" for c in (A27, B27)),
+      "MSME verify: one file per branch, old file removed")
+vt = msme_engine.load_verify_txn(CO, FY)
+check(set(vt["Branch"]) == {A27, B27} and set(vt["$Date"]) == {"2026-05-01"},
+      "MSME verify files read back with branch names and next-year dates")
+r = ee.extract_msme_verify(one, FY, [B27], _d(2026, 4, 30), "Single Company")
+check([n for _, n in r["branches"]] == [0]
+      and [p.name for p in paths.msme_dir(one, FY).glob("*.csv")] == ["msme_verify.csv"],
+      "MSME verify: single company, dates after the chosen date not read")
+
+# 6. Last year's closing balances for the opening balance check
+A25, B25 = A.replace("2025-26", "2024-25"), B.replace("2025-26", "2024-25")
+DATA.update({A25: "A", B25: "B"}); SHIFT.update({A25: -1, B25: -1})
+r = ee.extract_prev_year(CO, FY, [A25, B25], "Group Concern")
+prev = sorted(p.name for p in xd.glob("PrevYear_*"))
+check(not r["warnings"] and prev == sorted(f"PrevYear_{ee.branch_file_stem(c)}_MasterData.csv" for c in (A, B)),
+      "last year: matched to this year's branches by name without the year")
+r = ee.extract_prev_year(CO, FY, [A], "Group Concern")
+check(not r["branches"] and "no vouchers in 2024-25" in r["warnings"][0]
+      and len(list(xd.glob("PrevYear_*"))) == 2,
+      "last year: a company starting this year is refused, earlier files kept")
+r = ee.extract_prev_year(one, FY, [B25], "Single Company")
+check((paths.extracted_dir(one, FY) / "PrevYear_Test_Single_MasterData.csv").exists(),
+      "last year: single company saved")
+from engines.ls_runner import run_ls_for_company  # noqa: E402
+run_ls_for_company(CO, FY)
+ob = pd.read_excel(paths.analysis_dir(CO, FY) / "Ledger_Scrutiny_Report.xlsx", sheet_name=None, header=None)
+ob = next((v for k, v in ob.items() if k.startswith("Opening_Balance")), None)
+check(ob is not None and ob.astype(str).apply(lambda x: x.str.contains("A Bank")).any().any(),
+      "opening balance check: A Bank 25,000 closing vs 20,000 opening is reported")
+company_info.save_company_selection(CO, FY, [A, B])
+check(company_info.default_companies_other_year(CO, FY, list(DATA), "2026-27") == [A27, B27]
+      and company_info.default_companies_other_year(CO, FY, [A, B, G], "2024-25") == [A, B],
+      "last / next year: the right companies are pre-ticked")
+f = ee.extract_nce_master(CO, FY, A, branch=True)
+check("Branch" in pd.read_csv(f).columns and ee.consolidate_nce_master(CO, FY) == (1, 5),
+      "NCE master: branch saved and consolidated")
+
+# 6b. Analysis page: default TDS / GST ledgers
+L = ["TDS Payable - 194C", "Commission-TDS5%", "TCS on Scrap", "Input CGST 9%", "GST Payable",
+     "Professional Tax", "Cess"]
+O = {"tds_ledgers": L, "gst_ledgers": L, "party_names": []}
+F0 = "Fresh Co"
+paths.ensure_year(F0, FY)
+check(company_info.effective_tax_selection(F0, FY, O)[:2] == (L[:3], L[3:5]),
+      "fresh company: GST word to GST, TDS / TCS words to TDS, others left out")
+check(company_info.default_tax_ledgers(["Input GST TDS on CGST", "TDS on Rent"]) ==
+      (["TDS on Rent"], ["Input GST TDS on CGST"]), "a ledger with both words goes to GST")
+company_info.save_tds_selection(F0, FY, L)
+check(company_info.effective_tax_selection(F0, FY, O)[0] == L[:3],
+      "an old automatic 'every ledger' list is not taken as a choice")
+company_info.save_tds_selection(F0, FY, L[:4]); company_info.save_gst_selection(F0, FY, L[3:])
+company_info.save_selection_seen(F0, FY, {"tds": L, "gst": L})
+check(company_info.effective_tax_selection(F0, FY, O)[:2] == (L[:4], L[4:]),
+      "a ledger included for TDS is not in GST")
+company_info.save_gst_selection(F0, FY, [])
+check(company_info.effective_tax_selection(F0, FY, O)[1] == [], "a saved empty GST list stays empty")
+
 CO2 = "Test Group XML"
 paths.ensure_year(CO2, FY)
-r = ee.main_xml(CO2, FY, [A, B], "Group Concern")
-xd2 = paths.extracted_dir(CO2, FY)
-xa = pd.read_csv(xd2 / f"{ee.branch_file_stem(A)}_Transactions.csv")
-oa = pd.read_csv(xd / f"{ee.branch_file_stem(A)}_Transactions.csv")
-check([b[2] for b in r["branches"]] == [4, 4] and not r["warnings"], "XML: two branches, 4 lines each")
-check(xa.drop(columns=["$VoucherId"]).equals(oa.drop(columns=["$VoucherId"]))
-      and xa["$Amount"].tolist() == oa["$Amount"].tolist(),
-      "XML: branch file identical to the ODBC one (signs, dates, columns)")
-xm = pd.read_csv(xd2 / f"{ee.branch_file_stem(A)}_MasterData.csv")
-om = pd.read_csv(xd / f"{ee.branch_file_stem(A)}_MasterData.csv")
-check(xm.equals(om), "XML: ledger master identical to the ODBC one")
-xs = pd.read_csv(xd2 / f"{ee.branch_file_stem(A)}_Stock.csv")
-check(xs["StockAmount"].iloc[0] == -1500.0 and pd.isna(xs["StockAmount"].iloc[1]),
-      "XML: month-wise stock saved (blank amount kept blank)")
-r1 = ee.main_xml("Test Single XML", FY, [B], "Single Company")
-paths.ensure_year("Test Single XML", FY)
-check((paths.consolidated_dir("Test Single XML", FY) / "Transactions_1.csv").exists()
-      and (paths.consolidated_dir("Test Single XML", FY) / "Conso_MasterData.csv").exists(),
-      "XML: single company written straight to consolidated")
+ee.main_xml(CO2, FY, [A, B], "Group Concern")
 
 # 7. Auto-sync (scheduled job) against the same fake XML Tally
 import auto_sync  # noqa: E402
-import company_info  # noqa: E402
 from datetime import date as _date  # noqa: E402
 import fs_engine  # noqa: E402
 fs_engine.set_is_group(CO2, True)                               # group concern, as set in Manage

@@ -1,7 +1,9 @@
 """Build the update ZIP and its SHA-256 for a GitHub release.
 
 Run from the repository root with a clean, committed working tree:
-    python\\python.exe tools\\make_release.py
+    python\\python.exe tools\\make_release.py [--installer-only]
+
+--installer-only: for a release that every PC must install in full (packages changed).
 
 Output goes to dist\\ (git-ignored). Upload both files to a GitHub release
 tagged v<version>, together with the installer from installer_output\\.
@@ -19,6 +21,9 @@ sys.path.insert(0, str(ROOT))
 import updater  # noqa: E402
 
 
+NEED = ["version.txt", "web_server.py", "web_dist/index.html", "updater.py", "requirements.txt"]
+
+
 def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, check=True,
                           capture_output=True, text=True).stdout
@@ -29,7 +34,12 @@ def main():
         sys.exit("Commit or discard changes first: the release must match a commit.")
     version = (ROOT / "version.txt").read_text(encoding="utf-8-sig").strip()
     files = [f for f in git("ls-files").splitlines() if updater.ALLOWED.match(f)]
-    for need in ("version.txt", "streamlit_app.py", "updater.py", "requirements.txt"):
+    if "--installer-only" in sys.argv:
+        # Versions before 1.3.0 refuse a ZIP holding web_dist before they compare the
+        # packages, and would show an error instead of asking for the full installer.
+        files = [f for f in files if not f.startswith("web_dist/")]
+        NEED.remove("web_dist/index.html")
+    for need in NEED:
         if need not in files:
             sys.exit(f"Missing from the release: {need}")
     dist = ROOT / "dist"

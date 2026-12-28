@@ -298,7 +298,7 @@ class LSEngine:
         # ── Transaction Based Reports ─────────────────────────────────────────
         if txn is not None and not txn.empty:
             txn_df = txn.copy()
-            # Tally's ODBC column CASE varies between runs (e.g. $vouchertypename)
+            # Files from older versions have column names in varying CASE (e.g. $vouchertypename)
             # — normalise so every name-based lookup below is reliable.
             from engines.extract_engine import normalize_txn_columns
             txn_df = normalize_txn_columns(txn_df)

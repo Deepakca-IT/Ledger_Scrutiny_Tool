@@ -1,5 +1,6 @@
 import os
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -154,7 +155,7 @@ def save_data_period(company_name, fy, d_from, d_to):
 
 def get_data_period(company_name, fy):
     """(from, to) dates of the extracted data; the full tax year when unknown
-    (older extractions, ODBC)."""
+    (older extractions)."""
     from datetime import date
     fy_from, fy_to = _fy_bounds(fy)
     p = paths.config_path(company_name, fy, "data_period.json")
@@ -234,3 +235,64 @@ def default_company_selection(company_name, fy, available):
         return saved
     pick = [n for n in available if not re.search(r"\bgroup\b", n, re.IGNORECASE)]
     return pick or available
+
+
+def default_companies_other_year(company_name, fy, available, target_fy):
+    """Pre-ticked companies for last / next year (target_fy): the open ones that are
+    the same companies as this year's extraction, ignoring a year tag like (2025-26)
+    in the name; when both years' companies are open, the one tagged target_fy.
+    Nothing is ticked when none matches, so the user chooses."""
+    from engines.extract_engine import _branch_key
+    want = {_branch_key(n) for n in _load_list(company_name, fy, "tally_companies.json")}
+    pick = [n for n in available if _branch_key(n) in want]
+    tagged = {_branch_key(n) for n in pick if target_fy in n}
+    return [n for n in pick if target_fy in n or _branch_key(n) not in tagged]
+
+
+# Ledger lists seen when the Analysis "Choose ledgers" pop-up was last saved, so
+# ledgers added in Tally afterwards can be flagged as new.
+def get_selection_seen(company_name, fy):
+    v = _load_list(company_name, fy, "ledger_selection_seen.json")
+    return v if isinstance(v, dict) else {}
+
+
+def save_selection_seen(company_name, fy, seen):
+    _save_list(company_name, fy, "ledger_selection_seen.json", seen)
+
+
+# ── Analysis page: which tax ledgers feed the TDS and the GST reports ─────────
+_TDS_WORD = re.compile(r"(?<![a-z])(?:tds|tcs)", re.IGNORECASE)
+
+
+def default_tax_ledgers(names):
+    """Starting choice for a company with no saved selection (maintainer's rule,
+    2026-12-22): a ledger whose name has GST (also inside CGST / SGST / IGST) goes to
+    GST, even when it also says TDS / TCS (tax deducted under GST); else one with the
+    word TDS / TCS goes to TDS; every other ledger is left out for the user to check."""
+    gst = [n for n in names if "gst" in str(n).lower()]
+    done = set(gst)
+    return [n for n in names if n not in done and _TDS_WORD.search(str(n))], gst
+
+
+def effective_tax_selection(company_name, fy, opts):
+    """(tds, gst, excluded parties, new ledgers) the Analysis page works with.
+    A ledger included for TDS is never in GST. An empty list means none included."""
+    tds_o, gst_o = opts.get("tds_ledgers", []), opts.get("gst_ledgers", [])
+    seen = get_selection_seen(company_name, fy)
+    saved_t = set(get_tds_selection(company_name, fy)) & set(tds_o)
+    saved_g = set(get_gst_selection(company_name, fy)) & set(gst_o)
+    # Older versions stored "every ledger" by themselves; that was never a choice.
+    if not seen and saved_t == set(tds_o):
+        saved_t = set()
+    if not seen and saved_g == set(gst_o):
+        saved_g = set()
+    tds = ([n for n in tds_o if n in saved_t] if saved_t or "tds" in seen
+           else default_tax_ledgers(tds_o)[0])
+    gst = ([n for n in gst_o if n in saved_g] if saved_g or "gst" in seen
+           else default_tax_ledgers(gst_o)[1])
+    in_tds = set(tds)
+    gst = [n for n in gst if n not in in_tds]
+    out = set(get_excluded_parties(company_name, fy))
+    new = {k: ([n for n in o if n not in set(seen[k])] if k in seen else [])
+           for k, o in (("tds", tds_o), ("gst", gst_o))}
+    return tds, gst, [n for n in opts.get("party_names", []) if n in out], new

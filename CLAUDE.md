@@ -1,6 +1,6 @@
 # Ledger Scrutiny Tool — Project Guide for Claude
 
-Standalone desktop app for CAs. Extracts data from **Tally** via ODBC, runs
+Standalone desktop app for CAs. Extracts data from **Tally** over its XML connection, runs
 scrutiny/TDS/GST engines in Python, presents results in a **Streamlit** UI.
 Ships to end-users as a folder with **embedded Python 3.12.8** + Inno Setup installer.
 
@@ -43,8 +43,8 @@ This is what makes most of the app testable offline (see Testing).
 All paths below live under `years/<fy>/` and resolve via `paths.py`; every engine
 entry point now takes an `fy` arg (`main(company, fy, …)`).
 ```
-Tally (ODBC, DSN=TallyODBC64_9400, port 9400)
-   │  engines/extract_engine.py   (main(company,fy,branch,…), extract_prev_year_master, extract_nce_master, extract_msme_verify)
+Tally (XML over HTTP, port 9400; ODBC was removed 2026-12-22)
+   │  engines/extract_engine.py   (main_xml, extract_prev_year, extract_nce_master, extract_msme_verify)
    ▼
 years/<fy>/extracted/   *_MasterData.csv, *_Transactions.csv
    │  engines/consolidate_engine.py   (main(company,fy), consolidate_prev_year(company,fy))
@@ -179,8 +179,8 @@ header (no amount) and the values sit on the indented sub-note rows; otherwise t
   `DEFAULT_POLICIES` (Note 2 = ordered `(key, head, default_disclose, text)` of standard ICAI
   accounting policies, matching the reference sheet), plus `DEFAULT_TABLES` (Inventories valuation
   sub-table). Phase-1 of the Disclosures subsystem (policies only; other disclosure heads later).
-- `engines/extract_engine.py::extract_nce_master(company, fy)` — master-only pull (shared helper
-  `_pull_ledger_master`, also used by LS `extract_prev_year_master`) → `financials/masters/master_<fy>.csv`.
+- `engines/extract_engine.py::extract_nce_master(company, fy, tally_company, branch)` — master-only pull (shared helper
+  `_pull_ledger_master`, also used by LS `extract_prev_year`) → `financials/masters/master_<fy>.csv`.
 - `fs_engine.py` — data layer under `data/<company>/financials/`: `entity.json` (**nested master
   schema** entity/period/signatories/sign/auditor/options/presentation/print **+ `current_fy`/
   `previous_fy` pointers**; `load_entity` normalises old flat keys → nested), `masters/master_<fy>.csv`
@@ -414,6 +414,30 @@ one-click "book this gap" button; ITR 3/5 grouping + Annexures; optional Cash Fl
 Branch/unit consolidation, Analytics, Tax Workings; native one-click PDF (needs a bundled lib —
 only openpyxl ships now).
 
+### New screen: React + Python server (2026-12-22, being tested; Streamlit stays as fallback)
+`run.bat` -> `web_server.py` (Starlette + uvicorn, already shipped with Streamlit) on
+`127.0.0.1:8620`, serving `web_dist/`. `run_old_ui.bat` opens Streamlit (backup, and the only place for NCE Financials). `run_new_ui.bat` just calls `run.bat`.
+- `web_common.py` (registry `@api` / `@job`, `tbl`, cache, uploads as base64 JSON), `web_pages.py`
+  (workflow pages, dashboards, settings), `web_audit.py` (audit modules). They hold the page-level rules
+  copied UNCHANGED from `streamlit_app.py`; until Streamlit is retired, change a rule in BOTH places.
+- Long work runs as a job (`job_start` / `job_status`). Requests need the `X-Audit-Lite: 1` header and a
+  local host name. Errors the user can fix are `UserError`.
+- `web_ui/` = source (React 19 + Vite, charts are own SVG). After editing: `cd web_ui`, `npm install`
+  (first time), `npm run build`, then restart the server only if Python changed. Node is needed on the dev PC only.
+- **Look (maintainer's choice 2026-12-22, modelled on their "Audit Tasks" web app):** Inter 14px (tables 13px),
+  bundled as two woff2 files (`@fontsource-variable/inter`, OFL; licence in `web_ui/public/`), never loaded from the
+  internet. Teal `--brand #0F766E`, dark teal left panel (`--deep`), soft shadow cards, pill tabs, banner with progress
+  ring on Overview; compact spacing; icons in `icons.jsx` (own SVG). Red / amber / green only for status and results.
+  Chart colours `charts.jsx C` = teal, orange, blue (checked for colour-blind readers). Table row height is set twice:
+  `ROW` in `ui.jsx` and `td` in `styles.css`. Drop-downs = `Pick` in `pick.jsx`, never a plain `<select>`: search box
+  from 9 entries, keyboard works, list drawn over the page. The Streamlit fallback keeps its old look.
+  Overview is a button in the top bar, not in the left panel (maintainer 2026-12-25). The left panel hides with the ☰ button in the top bar and its headings fold (`Group` in `App.jsx`); both are remembered
+  per PC in localStorage (`panel_hidden`, `panel_closed`).
+- **Installed app (1.3.0):** the shortcut runs `app_launch.py` = hidden `web_server.py` on 8620 + an Edge/Chrome window with its own
+  profile (`window_profile/`, git-ignored; keeps localStorage); closing the last window stops the server, a second click opens another
+  window. `web_dist/` ships in the installer and in update ZIPs (`updater.ALLOWED`); run `npm run build` before either. pyodbc is left out
+  of the installer. `tally_tdl` still ships until no Tally loads it.
+
 ### Source files (repo root)
 - `streamlit_app.py` — the whole UI (single file, app entry point). **Sidebar + top-bar shell**
   (see UI navigation below) + one `if _page == "<id>":` block per module.
@@ -423,6 +447,18 @@ only openpyxl ships now).
 - `msme_engine.py` — 43B(h) MSME disallowance working paper (fy-scoped, supplier master + FIFO ageing).
 - `clause44_engine.py` — Form 3CD Clause 44 GST expenditure break-up.
 - `company_info.py` — per-year config getters/setters (now take `fy`).
+- **Analysis page ledger selection (2026-12-22):** reports chosen with two checkboxes (`an_rep_tds`, `an_rep_gst`); TDS ledgers / GST ledgers / excluded parties are chosen in the "⚙️ Choose ledgers" pop-up (`_an_dialog`, same pattern as Map ledgers: searchable multi-row table, Include / Leave out ticked or all shown, working copy in session state until **Save**). Tables from `tds_engine.selection_data` (cached). The Run button uses `company_info.effective_tax_selection` (both UIs; nothing is saved on Run). **Maintainer's rules 2026-12-22:** no saved selection → a ledger whose NAME has GST (also CGST / SGST / IGST) goes to GST, even when it also says TDS / TCS ("Input GST TDS" = tax deducted under GST), else the word TDS / TCS goes to TDS, all others are left out for checking (`default_tax_ledgers`); a ledger included for TDS is not shown in, and never counted for, GST. A saved list equal to EVERY ledger without `ledger_selection_seen.json` is an old automatic save, treated as no selection. `config/ledger_selection_seen.json` keeps the ledger lists seen at the last save so ledgers added in Tally later show 🆕 + a warning (left out once a selection is saved, until included; maintainer confirmed 2026-12-22). An empty list now means none (`tds_engine` tests `is not None`); it can be saved, and Run stops with a message when the chosen report has no ledger. Excluded parties are now really saved (they never were). Exclusion matches PART of a name ("Ram" also leaves out "Ramesh Traders"): maintainer chose to keep this, 2026-12-22.
+- **Run without Winman (2026-12-25):** a tick on the Analysis page (`no_winman` → `tds_engine.main(without_winman=True)`); TDS deposited is nil, `Winman_TDS_Register` is empty and TDS Compliance says so (`viewer_engine.has_winman`). It replaces uploading the untouched template, whose sample row (ABCDE1234F, 10,000) went into the reports.
+- **TDS Books sign in TDS Compliance:** `viewer_engine.load_all` multiplies by -1, so a normal deduction (credit) shows negative. Raised 2026-12-25; the maintainer chose to leave it as is. Don't change it unasked.
+- **Audited Opening Check (2026-12-28; new screen only, page id `opening`):** `audited_opening.py` + `engines/xlsb_reader.py`
+  (own small .xlsb reader, so no new package) compare the audited closing balances in the `T_B` sheet of the Black Horse
+  workbook (debit +) with this year's `$OpeningBalance` (credit +, turned round). Rules agreed with the maintainer: names ignore
+  spaces / dots / brackets / capitals, real renames are only suggested and linked by the user; income and expense ledgers go net
+  into one line "Reserves + profit or loss" against Tally's reserves + Profit & Loss A/c (ledgers can be added to / taken out of
+  it); differences up to ₹1 ignored (changeable); group concerns branch by branch; the column is picked by its date (31-March
+  before the year) and a file without it is refused; differences are marked Entry to be passed / Accepted / Regrouping only, and a
+  marked one that changes opens again. Saved in `years/<fy>/audited/audited_opening.json`, NOT `config/` (config is copied into a
+  new year). Separate from the Tally-to-Tally `Opening_Balance_Mismatch` check. Test: `tests/audited_opening_test.py`.
 - `overview_engine.py` — Overview page status (read-only; no UI).
 - `dashboard_engine.py` — **Dashboards (phase 1, 2026-12)**, page id `dashboards` (sidebar group
   INSIGHTS): At a glance / Sales / Expenses / Monthly P&L from consolidated `Transactions_*.csv` +
@@ -432,10 +468,10 @@ only openpyxl ships now).
   Direct/Indirect Expenses, Other income = Direct+Indirect Income. Charts via Altair (already in the
   env → no new package). **Month-wise stock:** clients enter month-end closing values on the
   Stock-in-Hand ledger (Ledger → Closing Balance by date = `LedgerClosingValues` list). Verified on live
-  Tally 2026-12-01 (16-company group, matches Tally). LS_V5 `Stock_Closing` / `Stock_Closing_Multi`;
-  `extract_engine._pull_stock/_save_stock` write `extracted/<branch>_Stock.csv` (Stock-in-Hand
-  ledgers only by master primary group; blank amount = nil; skipped silently with LS_V4) from both
-  `main()` and `main_multi()`; `dashboard_engine.load_stock(company, fy, branch)` → month-end values
+  Tally 2026-12-01 (16-company group, matches Tally). `tally_xml.stock_closing` +
+  `extract_engine._save_stock` write `extracted/<branch>_Stock.csv` (Stock-in-Hand
+  ledgers only by master primary group; blank amount = not entered) from
+  `main_xml()`; `dashboard_engine.load_stock(company, fy, branch)` → month-end values
   (−amount; per ledger the latest entry ≤ month end, i.e. carried forward like Tally). Without it, GP/NP are
   "before stock adjustment". **Maintainer's stock rules (2026-12-03):** until the first entered value a
   stock ledger holds its OPENING (from that branch's `_MasterData.csv`, dated 31-Mar, entered values win);
@@ -446,6 +482,25 @@ only openpyxl ships now).
   Tally's standard ones (e.g. "Goods Branch Transferred A/c.", GP=1 → trading), each ONE net line
   (credit +; they cancel across branches, matter per branch). Tally names are "Direct Incomes"/
   "Indirect Incomes" (plural). Verified: Apr-26 group P&L identical to Tally on every line. Taxes section dropped by the maintainer; cash receipts/payments trend kept.
+  **Executive summary (CFO view, phase 2, 2026-12-18; first dashboard tab, replaces "At a glance"):**
+  audience = maintainer AND client owner/CFO. Tiles (`de.SUMMARY_TILES`): Sales, GP, GP %, EBITDA,
+  EBITDA %, NP, NP %, Cash & bank (Cash-in-Hand + Bank Accounts only), Borrowings, Debtors, Debtor
+  days, Creditors, Creditor days — each vs the SAME MONTHS last year + last year FULL, optionally two
+  years back (`xs_cmp2` checkbox; maintainer's choice). EBITDA = NP + interest + depreciation + tax on
+  ledgers the MAINTAINER nominates (never guessed) in `config/dashboard_map.json` (`de.load_map` falls
+  back to the newest earlier year; borrowing groups default `DEFAULT_BORROWING_GROUPS`, user adds e.g.
+  a custom "Term Loan" group). Mapping UI = "⚙️ Map ledgers" pop-up (`_xs_map_dialog`): searchable
+  table, tick several -> Interest / Depreciation / Income tax / Clear, one type per ledger, working copy
+  in session state until Save; Borrowings tab = groups + single ledgers added / left out
+  (`borrowing_ledgers` / `borrowing_excluded`, `de.is_borrowing`); feeds the Borrowings tile only, not EBITDA. Colours automatic (`de.rag`, rules shown in the page's "How the colours
+  are decided"). `de.expense_comparison` = expenses by ledger or parent group vs the same columns,
+  coloured by growth against sales growth. Other years' branches match by `de.branch_key` (branch names
+  carry the year). Data cache keyed on `_dash_signature` (extracted + consolidated only) so saving
+  the mapping doesn't reload big data. **Sales tab:** customers grouped by PAN, else by name
+  (`de.customer_sales`, maintainer 2026-12-21; PAN never shown; new / lost
+  count only net sales > 0); no sales-by-ledger or voucher list. Remaining CFO points to discuss one by one: P&L bridge, revenue
+  quality, cost control, working capital/ageing, cash & borrowings, balance-sheet ratios, branch
+  performance, budget vs actual, alerts.
 - `fs_*.py` + `fs_ui.py` — NCE Financials (see that section).
 - `version.txt`, `changelog.txt` — release version and notes.
 - `engines/` — Tally extraction & consolidation + ledger-scrutiny engine (all take `fy`).
@@ -474,7 +529,7 @@ with exceptions first (most rows first, report numbers kept) and folds clean che
 - **Design system** (CSS in the big `<style>`, 2026-12 "energetic" palette): midnight sidebar
   `--ink #0F1629`, brand **royal blue `#2F54EB`** (hover `#1D39C4`), accent **coral-orange `#FF7A45`**
   (active-nav spine, logo). Streamlit's own widgets (radio/checkbox/chips/primary buttons) get the
-  blue via `--theme.primaryColor` in `app_launch.py` + `run.bat` (a `.streamlit/config.toml` would not
+  blue via `--theme.primaryColor` in `run_old_ui.bat` (a `.streamlit/config.toml` would not
   reach updates). Main "▶ Run …" actions are `type="primary"` (solid); others outlined. Product name
   shown everywhere is **Audit Lite**; file names (`LS_Tool_Setup.exe`, update ZIPs, install folder)
   and the installer `AppId` ("LS Tool") stay, so updates and upgrades keep working. Read-only amounts
@@ -493,7 +548,7 @@ with exceptions first (most rows first, report numbers kept) and folds clean che
 
 - **Ship + test interpreter:** the embedded `python\python.exe` (Python 3.12.8).
   Always test with this, not system Python — test env must equal ship env.
-- Key deps in the embedded env: **streamlit 1.57.0, pandas 3.0.3, pyodbc 5.3.0, openpyxl**.
+- Key deps in the embedded env: **streamlit 1.57.0, pandas 3.0.3, openpyxl**.
 - ⚠️ **pandas 3.0** — major version with breaking changes (copy-on-write default,
   pyarrow-backed strings → `dtype: str` / `ArrowStringArray`, removed deprecated APIs).
   Code written before pandas 3 can silently misbehave. Watch for this when debugging.
@@ -502,9 +557,10 @@ with exceptions first (most rows first, report numbers kept) and folds clean che
 
 ## Running
 
-End-user / normal run (launches Streamlit in browser):
+Normal run (opens in the browser; the installed shortcut uses `run_app.bat`):
 ```
-run.bat        # = python\python.exe -m streamlit run streamlit_app.py
+run.bat        # new screen: python\python.exe web_server.py
+run_old_ui.bat # old screen: python\python.exe -m streamlit run streamlit_app.py
 ```
 
 ⚠️ DEV GOTCHA: Streamlit only hot-reloads the MAIN script (`streamlit_app.py`). When you
@@ -522,7 +578,7 @@ needs it. Split work accordingly:
 **Layer 1 — compile/import check (any time, no Tally).** After every edit:
 ```
 cd "D:\Dev\Ledger_Scrutiny_Tool"
-python\python.exe -m py_compile streamlit_app.py paths.py migrate.py overview_engine.py dashboard_engine.py tds_engine.py tds_rules_engine.py gst_engine.py viewer_engine.py msme_engine.py clause44_engine.py company_info.py fs_engine.py fs_ui.py engines\*.py
+python\python.exe -m py_compile streamlit_app.py web_server.py web_common.py web_pages.py web_audit.py paths.py migrate.py overview_engine.py dashboard_engine.py audited_opening.py tds_engine.py tds_rules_engine.py gst_engine.py viewer_engine.py msme_engine.py clause44_engine.py company_info.py fs_engine.py fs_ui.py engines\*.py
 ```
 
 **Layer 2 — run engines offline against real sample data (no Tally).**
@@ -541,7 +597,7 @@ shown as a month-wise (Apr→Mar) amount grid with blank/low months flagged.
 
 **Part-year data + Report period (internal audits, 2026-12; maintainer's rules):** extraction is
 ALWAYS from 1-Apr to a "Data up to" date (XML `main_xml(..., upto=)`; ledger closing as at that date)
-→ `company_info.save_data_period` (`config/data_period.json`; ODBC runs delete it = full year assumed).
+→ `company_info.save_data_period` (`config/data_period.json`; missing on old extractions = full year assumed).
 The top bar (`_render_period_bar`, every page) shows "Data: … · Reports: …" and a **Report period**
 (from/to month, `config/report_period.json`, default = all extracted months = option A, clipped to the
 data). `company_info.get_data_period/is_full_year/data_months/get_report_period`. **Ledger Scrutiny**
@@ -568,7 +624,7 @@ open). UI: sidebar **⏱ Auto-sync from Tally** dialog (Save & schedule / Run no
 Auto-starting Tally itself is NOT built (Tally's own "load companies at startup" + a scheduled start
 are the planned phase 2). Tests in `tests/multi_extract_test.py`.
 
-**XML extraction (recommended, 2026-12):** `engines/tally_xml.py` talks to Tally's XML server on the
+**Tally extraction (XML only; ODBC removed 2026-12-22):** `engines/tally_xml.py` talks to Tally's XML server on the
 SAME port 9400 (`http://localhost:9400`, UTF-16 request; Tally replies UTF-16LE without BOM). Each
 request carries its own TDL (report → line → fields tagged F01..; collections defined inline, names
 `LSX*`), `SVCURRENTCOMPANY` (company must be open, not necessarily active) and `SVFROMDATE/SVTODATE`,
@@ -576,33 +632,27 @@ so **no TDL file in Tally and Tally's period is ignored**. `extract_engine.main_
 companies, concern_type, replace_existing, progress)` reads voucher lines ONE MONTH per request (fixes
 ODBC out-of-memory on big companies: ODBC builds the whole table in Tally RAM first), plus ledger
 master (FY dates → FY opening/closing), group master and month-wise stock, then reuses
-`_finish_extract`/`_save_stock`; Single → consolidated/Transactions_1.csv like `main()`, Group → one
-branch per company like `main_multi()`. Live-verified 01-12-2026: 1,053/1,053 lines identical to ODBC
+`_finish_extract`/`_save_stock`; Single → consolidated/Transactions_1.csv, Group → one
+branch per company. Live-verified 01-12-2026: 1,053/1,053 lines identical to ODBC
 in all 14 columns; group/stock identical; ledger opening+year movements = closing (393/395, the two
 being the stock ledger and P&L A/c); 53,100-line company-year in 32 s. Gotchas: a ledger line has no
 date (use `$().Date`); `$$IsDebit`/`$$NumValue` only work on a COMPUTED copy of an amount; GSTIN needs
-`$_PartyGSTIN` (plain `$PartyGSTIN` misses GST-registration-details GSTINs). Extract page: "Tally XML
-(recommended)" vs "ODBC (older)" radio (`extract_method`). Group-concern company pickers (XML and ODBC) pre-tick via
+`$_PartyGSTIN` (plain `$PartyGSTIN` misses GST-registration-details GSTINs). Asking
+for unknown fields such as `$IsGroupCompany` FREEZES Tally. Group-concern company pickers pre-tick via
 `company_info.default_company_selection`: the last extraction's ticked companies
 (`config/tally_companies.json`, saved after a successful run) when they are still open, else every
 company whose name lacks the word "group" (no safe group flag exists); the unticked ones stay listed. Tests: fake XML Tally in
 `tests/multi_extract_test.py`.
 
-**Multi-company extract (group concern, 2026-11):** `tally_tdl/LS_V5.tdl` = LS_V4 (`DB_Mini`,
-`DB_Lite`) + `LS_Companies`/`DB_Mini_Multi`/`Ledger_Multi`/`Groups_Multi` (`Collection : X_Each :
-LS_Companies` runs X inside every loaded company; `$$LoopCollObj:$Name` = `CompanyName`). Verified on
-live Tally: lookups read each company's own masters. Extract page → Group Concern → **All branches at
-once**: tick the open companies (untick a group company — it repeats its members' vouchers; Tally has
-NO usable group-company flag, and asking for unknown fields like `$IsGroupCompany` FREEZES Tally) →
-`extract_engine.main_multi(company, fy, companies, replace_existing)` writes one
-`<branch_file_stem(company)>_Transactions/_MasterData.csv` per company via the shared
-`_finish_extract` (identical to a one-branch `main()` run), warns when two companies have identical
-vouchers, and (default) removes this year's other branch files. `consolidate_engine.get_branch_name`
-now keeps the whole file stem (underscores → spaces; it used to keep only the first word) and
-consolidation skips `PrevYear_*` files. Test: `tests\multi_extract_test.py` (fake ODBC). 43B(h) next-year
-verification has the same option (MSME → Verify tab → Group Concern → All branches at once →
-`extract_engine.extract_msme_verify_multi`, one `msme_verify_<stem>.csv` per company; payments are
-pooled by party, branch is display-only). No previous-year multi pull: every install starts fresh.
+**Other years' data (XML, 2026-12-22):** `extract_prev_year(company, fy, companies, concern_type,
+replace_existing)` = closing as at 31-Mar before `fy` for the opening balance check; a group company is
+matched to this year's branch by name without the year tag (`_branch_key`); a company with no vouchers
+in that year is refused (its books start later, so it would only repeat its own openings).
+`extract_msme_verify(company, fy, companies, upto, concern_type, replace_existing)` = next year's
+creditor lines, 1-Apr to `upto` (default: last due date). Both keep the old files when nothing was read.
+Pickers pre-tick via `company_info.default_companies_other_year`. Branch files are named by
+`branch_file_stem(company)`; consolidation skips `PrevYear_*`.
+`tally_tdl/*.tdl` are unused; they stay only because a Tally may still load them from this folder.
 
 **OB check, group concern (2026-06):** `LSEngine(..., prev_branch_pairs={branch: (prev_csv,
 curr_csv)})` runs `Opening_Balance_Mismatch` **branch-wise** (Branch column added) — each branch's
@@ -612,7 +662,7 @@ consolidated-level check nets them to zero — verified). `ls_runner` auto-build
 exist; otherwise falls back to the classic consolidated/upload `prev_year_path` check.
 Consolidating the PY files is now optional (UI text updated).
 
-**Layer 3 — extract step (needs Tally, USER runs).** `extract_engine` ODBC pulls
+**Layer 3 — extract step (needs Tally, USER runs).** `extract_engine` pulls
 can't run without Tally on port 9400. Claude tests the parse/transform functions by
 feeding saved samples; the user runs the live extract and shares the resulting CSVs.
 
@@ -639,7 +689,8 @@ back (prefer a logfile/traceback over screenshots) for interactive + Tally-conne
 
 ## Packaging / shipping
 
-- All code ships as plain source; never compile and never commit secrets.
+- Python ships as plain source; never compile it and never commit secrets. The new screen ships as the
+  minified Vite build `web_dist/` of the source in `web_ui/` (maintainer agreed 2026-12-22).
 - `installer.iss` includes every module by wildcard and reads the version from `version.txt`.
   Embedded Python goes in `python/` (git-ignored). Upgrading a pre-open-source install renames
   `Documents\LSTool` to `LSTool_old_<date>` (never deletes) and drops `data_location.json`.

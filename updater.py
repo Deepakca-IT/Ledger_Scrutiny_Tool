@@ -40,6 +40,8 @@ ASSET_RE = re.compile(r"^LS_Tool_update_[\d.]+\.zip$")
 # Files an update may replace. Anything else in the ZIP is refused.
 ALLOWED = re.compile(
     r"^(?:[A-Za-z0-9_]+\.py|engines/[A-Za-z0-9_]+\.py|tally_tdl/[A-Za-z0-9_.-]+\.(?:tdl|md)"
+    r"|web_dist/index\.html|web_dist/assets/[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.(?:js|css|woff2)"
+    r"|web_dist/Inter-font-LICENSE\.txt"
     r"|version\.txt|changelog\.txt|requirements\.txt|splash\.html|README\.md|LICENSE"
     r"|manifest\.json)$")
 
