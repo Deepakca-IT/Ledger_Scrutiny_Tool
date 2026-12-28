@@ -9,12 +9,12 @@ export default function Analysis() {
   const flip = (k) => (v) => setRep(v ? [...rep, k] : rep.filter((x) => x !== k))
   const tds = rep.includes('tds')
   return <Page title="Analysis" sub="TDS, purchase, sales and GST workings from the extracted vouchers">
-    <Load q={q}>{(d) => !d.files ? <Msg kind="warn">No consolidated data yet. <button type="button" className="link" onClick={() => go('extract')}>Extract & Consolidate</button></Msg> : <>
+    <Load q={q}>{(d) => !d.files ? <Msg kind="warn">No consolidated data yet. <button type="button" className="link" onClick={() => go('extract')}>Extract from Tally</button></Msg> : <>
       {d.last && <Msg>Last run: <b>{d.last.last_run}</b> · {(d.last.reports || []).map((r) => r.replaceAll('_', ' ')).join(', ')}</Msg>}
       <Card title="1 · Ledgers and parties" right={<Btn onClick={() => setChoose(true)} disabled={!d.ready}>⚙️ Choose ledgers</Btn>}>
         {d.ready ? <><Metrics><Metric label="TDS ledgers included" value={`${d.tds[0]} of ${d.tds[1]}`} /><Metric label="GST ledgers included" value={`${d.gst[0]} of ${d.gst[1]}`} /><Metric label="Parties left out of TDS" value={d.excluded} /></Metrics>
           {d.new.length > 0 && <Msg kind="warn">🆕 New in Tally since you last saved: {d.new.map((n) => n.name + (n.left_out ? ' (left out)' : '')).join(', ')}. Open Choose ledgers to decide.</Msg>}</>
-          : <Msg kind="warn">Run consolidation again: the ledger lists are missing.</Msg>}
+          : <Msg kind="warn">Extract again: the ledger lists are missing.</Msg>}
       </Card>
       <Card title="2 · Reports">
         <div className="stack"><Check value={tds} onChange={flip('tds')}>Basic reports for TDS analysis <span className="muted">(expense & TDS, purchases, sales)</span></Check>

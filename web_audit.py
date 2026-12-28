@@ -571,24 +571,37 @@ def related_xlsx(p):
 # ══ Audited Opening Check (Black Horse) ══════════════════════════════════════
 def _ao(p):
     c, fy = ctx(p)
-    st = ao.load(c, fy)
+    kind = _ao_kind(p, c, fy)
+    st = ao.load(c, fy, kind)
     if not st:
         raise UserError("Add the Black Horse file first.")
-    return c, fy, st
+    return c, fy, st, kind
+
+
+def _ao_kind(p, c, fy):
+    """The tab asked for; without one, closing when the year is complete."""
+    k = p.get("kind")
+    if k in (ao.CLOSE, ao.OPEN):
+        return k
+    return ao.CLOSE if ao.year_complete(c, fy) else ao.OPEN
 
 
 @api("opening_page")
 def opening_page(p):
     c, fy = ctx(p)
-    st = ao.load(c, fy)
-    out = {"date": f"{ao.audited_date(fy):%d-%b-%Y}", "marks": ao.MARKS, "book": None,
+    kind = _ao_kind(p, c, fy)
+    st = ao.load(c, fy, kind)
+    out = {"kind": kind, "date": f"{ao.audited_date(fy, kind):%d-%b-%Y}", "marks": ao.MARKS, "book": None,
            "ready": bool(ao.tally_branches(c, fy)
                          or (paths.consolidated_dir(c, fy) / "Conso_MasterData.csv").exists())}
+    if kind == ao.CLOSE and out["ready"] and not ao.year_complete(c, fy):
+        d = min(company_info.get_data_period(c, fy)[1], date.today())
+        return {**out, "part": f"{d:%d-%b-%Y}"}
     if not st or not out["ready"]:
         return out
-    r = ao.compare(c, fy, st)
+    r = ao.compare(c, fy, st, kind)
     if r is None:
-        raise UserError("Run consolidation first: the branches are not combined yet.")
+        raise UserError("The branches are not joined yet. Open Extract from Tally.")
     b = st["book"]
     return {**out, **r, "summary": ao.summary(r["rows"]), "tolerance": st.get("tolerance", 1.0),
             "book": {"file": b["file"], "company": b["company"], "added": st.get("added", ""),
@@ -600,24 +613,32 @@ def opening_page(p):
 def opening_upload(p):
     c, fy = ctx(p)
     name, data = upload_bytes(p.get("file"))
+    kind = _ao_kind(p, c, fy)
     try:
-        wb = ao.read_workbook(data, name, fy)
+        wb = ao.read_workbook(data, name, fy, kind)
     except ao.FileProblem as e:
         raise UserError(str(e))
-    ao.add_file(c, fy, wb)
+    ao.add_file(c, fy, wb, kind)
+    other, also = (ao.OPEN if kind == ao.CLOSE else ao.CLOSE), ""
+    if ao.load(c, fy, other) is None:          # one workbook usually holds both years
+        try:
+            ao.add_file(c, fy, ao.read_workbook(data, name, fy, other), other)
+            also = f" The {other} check uses this file too."
+        except ao.FileProblem:
+            pass
     return {"message": f"Audited balances saved: {len(wb['rows'])} ledgers"
-                       + (f" of {wb['company']}." if wb["company"] else ".")}
+                       + (f" of {wb['company']}." if wb["company"] else ".") + also}
 
 
 @api("opening_mark")
 def opening_mark(p):
     """Mark differences and/or keep a remark. The amount is kept too, so a difference
     that changes later is shown as open again."""
-    c, fy, st = _ao(p)
+    c, fy, st, kind = _ao(p)
     mark = p.get("mark")
     if mark not in (None, "", *ao.MARKS):
         raise UserError("Unknown mark.")
-    rows = {r["id"]: r for r in (ao.compare(c, fy, st) or {"rows": []})["rows"]}
+    rows = {r["id"]: r for r in (ao.compare(c, fy, st, kind) or {"rows": []})["rows"]}
     marks = st.setdefault("marks", {})
     for i in p.get("ids") or []:
         if i not in rows:
@@ -631,27 +652,27 @@ def opening_mark(p):
             marks[i] = m
         else:
             marks.pop(i, None)
-    ao.save(c, fy, st)
+    ao.save(c, fy, st, kind)
     return {"ok": True}
 
 
 @api("opening_link")
 def opening_link(p):
     """Join a Black Horse ledger to a Tally ledger with another name ('' = undo)."""
-    c, fy, st = _ao(p)
+    c, fy, st, kind = _ao(p)
     mine = st.setdefault("links", {}).setdefault(p.get("branch") or "", {})
     for n in p.get("names") or []:
         if p.get("tally"):
             mine[ao.exact(n)] = p["tally"]
         else:
             mine.pop(ao.exact(n), None)
-    ao.save(c, fy, st)
+    ao.save(c, fy, st, kind)
     return {"ok": True}
 
 
 @api("opening_settings")
 def opening_settings(p):
-    c, fy, st = _ao(p)
+    c, fy, st, kind = _ao(p)
     if "tolerance" in p:
         t = num(p["tolerance"])
         if t is None or not 0 <= t <= 100000:
@@ -665,19 +686,19 @@ def opening_settings(p):
         for x in ("add", "out"):
             ln[x] = [n for n in ln.get(x, []) if n != k]
         ln["add" if p.get("line_in") else "out"].append(k)
-    ao.save(c, fy, st)
+    ao.save(c, fy, st, kind)
     return {"ok": True}
 
 
 @api("opening_xlsx")
 def opening_xlsx(p):
-    c, fy, st = _ao(p)
-    rows = (ao.compare(c, fy, st) or {"rows": []})["rows"]
+    c, fy, st, kind = _ao(p)
+    rows = (ao.compare(c, fy, st, kind) or {"rows": []})["rows"]
     only = p.get("what") == "entries"
     if only and not any(r["mark"] == ao.MARKS[0] for r in rows):
         raise UserError("Nothing is marked 'Entry to be passed' yet.")
-    return Download(ao.excel(c, fy, st, rows, only),
-                    f"{'Entries_to_pass' if only else 'Audited_Opening_Check'}_{c}_{fy}.xlsx")
+    return Download(ao.excel(c, fy, st, rows, only, kind),
+                    f"{'Entries_to_pass' if only else f'Audited_{kind}_check'}_{c}_{fy}.xlsx")
 
 
 # ══ Contra Balances ══════════════════════════════════════════════════════════
@@ -875,7 +896,7 @@ def contra_csv(p):
 # ══ 43B(h) MSME ══════════════════════════════════════════════════════════════
 def _year_end_ready(c, fy, master):
     if not master.exists():
-        return {"blocked": "Run consolidation first."}
+        return {"blocked": "No joined data yet. Open Extract from Tally."}
     if not company_info.is_full_year(c, fy):
         d = company_info.get_data_period(c, fy)[1]
         return {"blocked": f"Full year only. The data runs only to {d:%d-%b-%Y}. This working is a "

@@ -14,7 +14,7 @@ export default function Rules() {
   return <Page title="TDS Rules" sub="Which TDS section applies to each expense ledger">
     <Load q={q}>{(d) => <>
       <Tabs value={tab} onChange={setTab} options={[['map', 'Ledger mapping'], ['words', 'Word rules (all companies)']]} />
-      {tab === 'map' ? !d.ledgers.length ? <Msg kind="warn">No expense ledgers yet. <button type="button" className="link" onClick={() => go('extract')}>Extract & Consolidate</button></Msg>
+      {tab === 'map' ? !d.ledgers.length ? <Msg kind="warn">No expense ledgers yet. <button type="button" className="link" onClick={() => go('extract')}>Extract from Tally</button></Msg>
         : <Mapping d={d} rules={work || d.rules} dirty={!!work} setWork={setWork} reload={q.reload} />
         : <Master d={d} rows={master || d.master} dirty={!!master} setRows={setMaster} reload={q.reload} />}
     </>}</Load></Page>

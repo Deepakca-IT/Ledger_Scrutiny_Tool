@@ -15,7 +15,8 @@ Upgrading from an older licensed version starts with empty data. The old `Docume
 
 ## Extracting from Tally
 - Open the company (or every branch company of a group) in Tally. It does not have to be the active company.
-- In Audit Lite, go to **Extract & Consolidate**, list the open companies, choose them and set **Data up to** (always from 1-April; for an internal audit pick the audit date).
+- In Audit Lite, go to **Extract from Tally**, list the open companies, choose them and set **Data up to** (always from 1-April; for an internal audit pick the audit date).
+- For a group concern the branches are joined automatically after each extraction.
 - Tally is read one month at a time, so large companies do not run Tally out of memory.
 - Use **Report period** at the top of every page to choose the months the reports cover.
 

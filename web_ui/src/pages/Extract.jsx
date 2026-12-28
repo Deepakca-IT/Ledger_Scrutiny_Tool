@@ -12,7 +12,7 @@ export function Companies({ grp, year, pick, setPick }) {
   const list = async () => { const r = await api('tally_companies', { ...at, year }); setCos(r.companies); setPick(grp ? r.default : r.default.length === 1 ? r.default : r.companies.length === 1 ? r.companies : []) }
   return <><Act run={list}>{cos ? 'List again' : 'List companies open in Tally'}</Act>
     {cos && (!cos.length ? <Msg kind="warn">Tally is running but no company is open. Open the company and list again.</Msg>
-      : grp ? <><h3>Tick the branch companies</h3><p className="note">Leave out a group company: it repeats the vouchers of its members.</p><Ticks options={cos} value={pick} onChange={setPick} /></>
+      : grp ? <><h3>Tick the branch companies</h3><p className="note">Leave out a group company: it repeats the vouchers of its members. The branches are joined automatically after extraction.</p><Ticks options={cos} value={pick} onChange={setPick} /></>
         : <div className="stack"><h3>Which Tally company?</h3>{cos.map((c) => <label className="check" key={c}><input type="radio" name={'tallyco' + (year || '')} checked={pick[0] === c} onChange={() => setPick([c])} />{c}</label>)}</div>)}</>
 }
 
@@ -53,24 +53,23 @@ export default function Extract() {
   const q = useApi('extract_page', { ...at, rev })
   const grp = ctx.is_group
   const [help, setHelp] = useState(false)
-  return <Page title="Extract & Consolidate" right={<Btn onClick={() => setHelp(true)}><Icon name="help" size={16} /> Tally setup help</Btn>} sub={`${grp ? 'Group concern' : 'Single company'} · ${at.fy}`}>
+  return <Page title="Extract from Tally" right={<Btn onClick={() => setHelp(true)}><Icon name="help" size={16} /> Tally setup help</Btn>} sub={`${grp ? 'Group concern' : 'Single company'} · ${at.fy}`}>
     {help && <TallyHelp onClose={() => setHelp(false)} />}
     <Load q={q}>{(d) => <>
       <Card title="What is here now">
         {!d.info.has_data ? <p className="muted">Nothing extracted for {at.fy} yet.</p> : <>
           <table className="plain"><thead><tr><th>{grp ? 'Branch' : 'Company'}</th><th>Last extracted</th></tr></thead><tbody>{d.info.branches.map((b) => <tr key={b.branch}><td title={b.branch}>{b.branch}</td><td>{b.date}</td></tr>)}</tbody></table>
-          {grp && <p>Last consolidated: <b>{d.info.last_consolidate || 'never'}</b></p>}</>}
+          {grp && <p>Branches last joined: <b>{d.info.last_consolidate || 'never'}</b></p>}</>}
       </Card>
-      <Card title="1 · Extract from Tally">
+      <Card title="New extraction">
         <Pull d={d} grp={grp} />
         <JobBox name="extract_xml" />
       </Card>
-      <Card title="2 · Consolidate branches">
-        {!grp ? <p className="muted">Not required for a single company.</p> : <>
-          <p>Joins every extracted branch into one set of data. Run it after each extraction.</p>
-          <Act kind="main-act" disabled={busy || !d.info.branches.length} run={() => startJob('consolidate', at)}>▶ Run consolidation</Act>
-          <JobBox name="consolidate">{(r) => <><p>{r.when} · {r.branches.length} branches</p><ul>{r.branches.map((b) => <li key={b}>{b.replaceAll('_', ' ')}</li>)}</ul></>}</JobBox></>}
-      </Card>
+      {d.join && <Card title="Branches not joined yet">
+        <p>A branch was extracted but not joined with the others, so the reports would use old data.</p>
+        <Act kind="main-act" disabled={busy} run={() => startJob('consolidate', at)}>▶ Join branches</Act>
+        <JobBox name="consolidate" />
+      </Card>}
     </>}</Load></Page>
 }
 

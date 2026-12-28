@@ -420,6 +420,8 @@ only openpyxl ships now).
 - `web_common.py` (registry `@api` / `@job`, `tbl`, cache, uploads as base64 JSON), `web_pages.py`
   (workflow pages, dashboards, settings), `web_audit.py` (audit modules). They hold the page-level rules
   copied UNCHANGED from `streamlit_app.py`; until Streamlit is retired, change a rule in BOTH places.
+- **Extract page (2026-12-28, maintainer):** no consolidation box. A group's branches are joined by `extract_xml` right after extraction;
+  a "Join branches" button appears only when `overview_engine.branches_joined` is False (the join failed). The old screen keeps its button.
 - Long work runs as a job (`job_start` / `job_status`). Requests need the `X-Audit-Lite: 1` header and a
   local host name. Errors the user can fix are `UserError`.
 - `web_ui/` = source (React 19 + Vite, charts are own SVG). After editing: `cd web_ui`, `npm install`
@@ -450,7 +452,7 @@ only openpyxl ships now).
 - **Analysis page ledger selection (2026-12-22):** reports chosen with two checkboxes (`an_rep_tds`, `an_rep_gst`); TDS ledgers / GST ledgers / excluded parties are chosen in the "⚙️ Choose ledgers" pop-up (`_an_dialog`, same pattern as Map ledgers: searchable multi-row table, Include / Leave out ticked or all shown, working copy in session state until **Save**). Tables from `tds_engine.selection_data` (cached). The Run button uses `company_info.effective_tax_selection` (both UIs; nothing is saved on Run). **Maintainer's rules 2026-12-22:** no saved selection → a ledger whose NAME has GST (also CGST / SGST / IGST) goes to GST, even when it also says TDS / TCS ("Input GST TDS" = tax deducted under GST), else the word TDS / TCS goes to TDS, all others are left out for checking (`default_tax_ledgers`); a ledger included for TDS is not shown in, and never counted for, GST. A saved list equal to EVERY ledger without `ledger_selection_seen.json` is an old automatic save, treated as no selection. `config/ledger_selection_seen.json` keeps the ledger lists seen at the last save so ledgers added in Tally later show 🆕 + a warning (left out once a selection is saved, until included; maintainer confirmed 2026-12-22). An empty list now means none (`tds_engine` tests `is not None`); it can be saved, and Run stops with a message when the chosen report has no ledger. Excluded parties are now really saved (they never were). Exclusion matches PART of a name ("Ram" also leaves out "Ramesh Traders"): maintainer chose to keep this, 2026-12-22.
 - **Run without Winman (2026-12-25):** a tick on the Analysis page (`no_winman` → `tds_engine.main(without_winman=True)`); TDS deposited is nil, `Winman_TDS_Register` is empty and TDS Compliance says so (`viewer_engine.has_winman`). It replaces uploading the untouched template, whose sample row (ABCDE1234F, 10,000) went into the reports.
 - **TDS Books sign in TDS Compliance:** `viewer_engine.load_all` multiplies by -1, so a normal deduction (credit) shows negative. Raised 2026-12-25; the maintainer chose to leave it as is. Don't change it unasked.
-- **Audited Opening Check (2026-12-28; new screen only, page id `opening`):** `audited_opening.py` + `engines/xlsb_reader.py`
+- **Audited Balance Check, Opening tab (2026-12-28; new screen only, page id `opening`):** `audited_opening.py` + `engines/xlsb_reader.py`
   (own small .xlsb reader, so no new package) compare the audited closing balances in the `T_B` sheet of the Black Horse
   workbook (debit +) with this year's `$OpeningBalance` (credit +, turned round). Rules agreed with the maintainer: names ignore
   spaces / dots / brackets / capitals, real renames are only suggested and linked by the user; income and expense ledgers go net
@@ -459,6 +461,14 @@ only openpyxl ships now).
   before the year) and a file without it is refused; differences are marked Entry to be passed / Accepted / Regrouping only, and a
   marked one that changes opens again. Saved in `years/<fy>/audited/audited_opening.json`, NOT `config/` (config is copied into a
   new year). Separate from the Tally-to-Tally `Opening_Balance_Mismatch` check. Test: `tests/audited_opening_test.py`.
+- **Audited Balance Check, Closing tab (maintainer, 2026-12-28; the main check, opening is the second step):** the year's own audited
+  31-March column against Tally's `$ClosingBalance` of the SAME year (`kind="closing"`, saved in `audited/audited_closing.json`).
+  Income and expense ledgers one by one. Tally's Profit & Loss A/c closing holds the year's profit (stock change included), so only its
+  brought-forward amount is compared, in "Reserves + profit brought forward" (`_without_profit`). Closing stock is ONE line: everything
+  under the Black Horse face "Inventories" against Tally's Stock-in-Hand ledgers; "Change in Inventories" is its other side and is shown,
+  not compared. Refused until the data runs to 31-March and that date is over. One upload fills both tabs when the other has no file yet.
+  Each ledger is BS or P&L (`_side`, closing tab and its Excel): Tally's nature first, else the Black Horse group, else its face; blank = cannot be told.
+  Overview shows it as a module card and an "Audited balances" table (`audited_opening.overview`, added in `web_pages._audited_card`, new screen only).
 - `overview_engine.py` — Overview page status (read-only; no UI).
 - `dashboard_engine.py` — **Dashboards (phase 1, 2026-12)**, page id `dashboards` (sidebar group
   INSIGHTS): At a glance / Sales / Expenses / Monthly P&L from consolidated `Transactions_*.csv` +

@@ -51,6 +51,15 @@ def scrutiny_counts(company, fy):
         return []
 
 
+def branches_joined(company, fy):
+    """Group concern: is the joined data newer than every extracted branch?
+    True also when nothing is extracted yet."""
+    xd = paths.extracted_dir(company, fy)
+    last = max((_mtime(f) for f in xd.glob("*_Transactions.csv")), default=0.0) if xd.exists() else 0.0
+    cm = paths.consolidated_dir(company, fy) / "Conso_MasterData.csv"
+    return not last or (cm.exists() and _mtime(cm) >= last)
+
+
 def status(company, fy, is_group=False):
     """{'steps': [...], 'modules': [...], 'next': step|None}.
     step/module = {'key','label','done','when','detail','page'}."""
@@ -65,18 +74,17 @@ def status(company, fy, is_group=False):
     info = company_info.get_company_info(company, fy)
     if is_group:
         txn = [f for f in xd.glob("*_Transactions.csv")] if xd.exists() else []
-        last_x = max((_mtime(f) for f in txn), default=0.0)
         steps.append({"key": "extract", "label": "Extract from Tally", "done": bool(txn),
                       "when": max((_when(f) for f in txn), default="") if txn else "",
                       "detail": (f"{len(txn)} branch(es)" if txn else "Not extracted yet"),
                       "page": "extract"})
         cm = cd / "Conso_MasterData.csv"
-        fresh = cm.exists() and _mtime(cm) >= last_x
-        steps.append({"key": "consolidate", "label": "Consolidate branches",
+        fresh = cm.exists() and branches_joined(company, fy)
+        steps.append({"key": "consolidate", "label": "Join branches",
                       "done": bool(fresh), "when": _when(cm) if cm.exists() else "",
                       "detail": ("Up to date" if fresh else
-                                 "Re-run: a branch was extracted after the last consolidation"
-                                 if cm.exists() else "Not consolidated yet"),
+                                 "A branch was extracted later: join the branches again"
+                                 if cm.exists() else "Not joined yet"),
                       "page": "extract"})
     else:
         t1 = cd / "Transactions_1.csv"

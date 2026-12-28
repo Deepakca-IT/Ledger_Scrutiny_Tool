@@ -93,7 +93,7 @@ def tally(co, stem, rows, conso=False):
         d / ("Conso_MasterData.csv" if conso else f"{stem}_MasterData.csv"), index=False)
 
 
-call = lambda fn, co, **p: web_common.API[fn]({"company": co, "fy": FY, **p})
+call = lambda fn, co, **p: web_common.API[fn]({"company": co, "fy": FY, "kind": "opening", **p})
 up = lambda data, name: {"name": name, "data": base64.b64encode(data).decode()}
 get = lambda r, n, b="": next((x for x in r["rows"] if x["name"] == n and b in x["branch"]), None)
 
@@ -133,11 +133,11 @@ def refused(fn, word):
     return False
 
 
-check(refused(lambda: web_common.API["opening_upload"]({"company": CO, "fy": FY, "file": up(b"junk", "x.xlsb")}),
+check(refused(lambda: web_common.API["opening_upload"]({"company": CO, "fy": FY, "kind": "opening", "file": up(b"junk", "x.xlsb")}),
               "could not be opened"), "a file that is no workbook is refused")
 check(refused(lambda: call("opening_upload", CO, file=up(xlsx(BH, "TB"), "x.xlsx")), "T_B"), "a workbook without T_B is refused")
 paths.ensure_year(CO, "2027-28")
-check(refused(lambda: web_common.API["opening_upload"]({"company": CO, "fy": "2027-28", "file": up(xlsx(BH), "x.xlsx")}),
+check(refused(lambda: web_common.API["opening_upload"]({"company": CO, "fy": "2027-28", "kind": "opening", "file": up(xlsx(BH), "x.xlsx")}),
               "31-Mar-2027"), "a file without the needed date is refused")
 call("opening_upload", CO, file=up(xlsb(BH), "Demo BH.xlsb"))
 r = call("opening_page", CO)
@@ -203,6 +203,73 @@ check(any("Godown" in w for w in r["warnings"]), "a Tally branch without a partn
 call("opening_settings", G, branches={"Salem": "", "Chennai": "DEMO_LTD,_Salem_(2026-27)"})
 r = call("opening_page", G)
 check(get(r, "Ram", "Salem")["diff"] == -200.0, "the user can choose the branch")
+
+# 3. Closing check: the same year, every ledger on its own
+C, Y = "Demo Close", "2025-26"
+paths.ensure_year(C, Y); paths.config_dir(C, Y).mkdir(parents=True, exist_ok=True)
+CB = [("", "Bank Accounts", "Bank", 500.0, "Cash and cash equivalents"), ("", "Capital Account", "Capital", -1000.0, "Capital"),
+      ("", "Capital Account", "Reserves and Surplus", -200.0, "Reserves and surplus"),
+      ("", "Sales Accounts", "Sales", -3000.0, "Revenue from operations"), ("", "Purchase Accounts", "Purchase", 2500.0, "Purchases of stock in trade"),
+      ("", "Fixed Assets", "Machine", 900.0, "Property Plant and Equipment"), ("", "", "Depreciation", 100.0, "Depreciation and amortization expenses"),
+      ("", "Indirect Expenses", "Rent", 150.0, "Other expenses"),
+      ("", "Stock-in-Hand", "Goods", 50.0, "Change in Inventories of work in progress and finished goods"),
+      ("", "", "Closing Stock", 400.0, "Inventories"), ("", "", "Change in Inventories", -400.0, "Change in Inventories of work in progress and finished goods")]
+
+
+def closing(stock, rent=150.0, dep=0.0, kept=True):
+    """Tally with opening stock 50, profit b/f 200; its P&L A/c closing holds this year's profit."""
+    year = -3000.0 + 2500 + rent + dep - (stock - 50)
+    rows = [("Bank", "Bank Accounts", 0, 650.0 - rent, "BS"), ("Capital", "Capital Account", 0, -1000.0, "BS"),
+            ("Machine", "Fixed Assets", 0, 1000.0 - dep, "BS"), ("Goods", "Stock-in-Hand", 50.0, stock, "BS"),
+            ("Sales", "Sales Accounts", 0, -3000.0, "PL"), ("Purchase", "Purchase Accounts", 0, 2500.0, "PL"),
+            ("Rent", "Indirect Expenses", 0, rent, "PL"), ("Profit & Loss A/c", "", -200.0, -200.0 + (year if kept else 0), "BS")]
+    if dep:
+        rows.append(("Depreciation", "Indirect Expenses", 0, dep, "PL"))
+    d = paths.consolidated_dir(C, Y); d.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame([[n, g, g, -o, -c, 0, "", nat, "", 0] for n, g, o, c, nat in rows], columns=[
+        "$Name", "$_PrimaryGroup", "$Parent", "$OpeningBalance", "$ClosingBalance", "$_PrevYearBalance",
+        "$_PartyGSTIN1", "$Nature_Led", "$PAN", "$GP"]).to_csv(d / "Conso_MasterData.csv", index=False)
+
+
+cl = lambda fn, **p: web_common.API[fn]({"company": C, "fy": Y, "kind": "closing", **p})
+closing(stock=0.0)
+msg = cl("opening_upload", file=up(xlsb(CB), "c.xlsb"))["message"]
+r = cl("opening_page")
+st = {x["name"]: (x["status"], x["diff"]) for x in r["rows"]}
+check(web_common.API["opening_page"]({"company": C, "fy": Y})["kind"] == "closing", "a complete year opens on the closing tab")
+check(not r["warnings"] and st["Sales"] == st["Purchase"] == st["Rent"] == ("Matched", 0.0), "income and expenses ledger by ledger")
+check(st["Depreciation"] == (ao.ONLY_BH, 100.0) and st["Machine"] == ("Difference", -100.0), "both sides of a missing entry are seen")
+x = get(r, ao.LINE_BF)
+check((x["status"], x["audited"], x["tally"]) == ("Matched", -200.0, -200.0), "this year's profit is not counted twice")
+x = get(r, ao.STOCK)
+check((x["audited"], x["tally"], x["diff"]) == (400.0, 0.0, 400.0) and not {"Goods", "Closing Stock", "Change in Inventories"} & set(st),
+      "closing stock is one line, its other side is not a second difference")
+side = {x["name"]: x["side"] for x in r["rows"]}
+check(side == {"Bank": "BS", "Capital": "BS", "Machine": "BS", ao.LINE_BF: "BS", ao.STOCK: "BS",
+               "Sales": "P&L", "Purchase": "P&L", "Rent": "P&L", "Depreciation": "P&L"}, f"each ledger is BS or P&L {side}")
+v = openpyxl.load_workbook(io.BytesIO(cl("opening_xlsx", what="all").data)).active
+got = {v.cell(i, 1).value: (v.cell(i, 2).value, v.cell(i, 6).value, v.cell(i, 7).value) for i in range(5, 8)}
+check(got == {ao.STOCK: ("BS", 400, None), "Depreciation": ("P&L", 100, None), "Machine": ("BS", None, 100)}
+      and v["F9"].value == "=SUM(F5:F7)" and v["G9"].value == "=SUM(G5:G7)" and v.auto_filter.ref == "A4:J7", f"Excel amounts and totals stay in their columns {got}")
+closing(stock=0.0, kept=False)
+check(get(cl("opening_page"), ao.LINE_BF)["status"] == "Matched", "a P&L A/c already without the profit is left as it is")
+import web_pages  # noqa: E402
+o = web_common.API["overview"]({"company": C, "fy": Y})
+check(o["modules"][0]["detail"] == "Closing: 3 to look at" and o["modules"][0]["done"] is False
+      and o["audited"] == [{"kind": "closing", "open": 3, "pass": 0, "added": o["audited"][0]["added"]}], "Overview shows what is left")
+cl("opening_mark", ids=[x["id"] for x in cl("opening_page")["rows"] if x["diff"]], mark="Entry to be passed")
+o = web_common.API["overview"]({"company": C, "fy": Y})
+check(o["modules"][0]["done"] and o["audited"][0]["pass"] == 3, "Overview follows the marks at once")
+closing(stock=400.0, dep=100.0)
+r = cl("opening_page")
+check(r["summary"]["diff"] == 0 and not r["warnings"], f"all entries passed: everything matches {r['summary']}")
+v = openpyxl.load_workbook(io.BytesIO(cl("opening_xlsx", what="all").data)).active
+check([c.value for c in v[4]][1:5] == ["BS / P&L", "Group", "Audited balance 31-Mar-2026", "Tally closing 31-Mar-2026"], "Excel has the BS / P&L column")
+check("opening check uses" not in msg and ao.load(C, Y, ao.OPEN) is None, "an empty previous-year column is not used")
+web_audit.company_info.save_data_period(C, Y, ao.date(2025, 4, 1), ao.date(2025, 12, 31))
+r = cl("opening_page")
+check(not web_common.API["overview"]({"company": C, "fy": Y})["audited"], "Overview skips the closing check of a part year")
+check(r.get("part") == "31-Dec-2025" and not r["book"], "part-year data is refused")
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("ALL PASSED" if not bad else f"{bad} FAILED")

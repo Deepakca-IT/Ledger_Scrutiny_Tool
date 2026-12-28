@@ -1,8 +1,12 @@
-"""Audited Opening Check: last year's audited closing balances (the ledger sheet T_B of
-the Black Horse workbook) against this year's opening balances in Tally.
+"""Audited Balance Check: audited balances (the ledger sheet T_B of the Black Horse
+workbook) against Tally. Two kinds:
+  CLOSE  this year's audited closing (31-March at the year end) against Tally's closing
+         balances of the same year, every ledger on its own;
+  OPEN   last year's audited closing against this year's opening balances in Tally; income
+         and expenses have no opening, so their net goes to the reserves line.
 
 Amounts here are debit +, credit - (as in Black Horse); Tally extracts are the other way
-round. Saved per year in years/<fy>/audited/audited_opening.json, NOT in config/, because
+round. Saved per year in years/<fy>/audited/audited_<kind>.json, NOT in config/, because
 config files are copied forward into a new year. No screen code here (see web_audit.py).
 Rules agreed with the maintainer on 2026-12-28; see CLAUDE.md.
 """
@@ -15,6 +19,7 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+import company_info
 import fs_engine
 import fs_grouping
 import paths
@@ -23,7 +28,11 @@ SHEET = "T_B"
 MARKS = ("Entry to be passed", "Accepted", "Regrouping only")
 PL_GROUPS = {"sales accounts", "purchase accounts", "direct expenses", "indirect expenses",
              "direct incomes", "indirect incomes"}
+OPEN, CLOSE = "opening", "closing"
 LINE = "Reserves + profit or loss"
+LINE_BF = "Reserves + profit brought forward"
+STOCK = "Closing stock"
+PL_NAMES = ("profitlossac", "profitlossaccount", "profitandlossac", "profitandlossaccount")
 MATCHED, DIFFERS, ONLY_BH, ONLY_TALLY = ("Matched", "Difference", "Only in Black Horse",
                                          "Only in Tally")
 
@@ -78,15 +87,15 @@ def _open(data, name):
     return wb.sheetnames, rows
 
 
-def audited_date(fy):
-    """The 31-March just before the year starts."""
-    return date(int(str(fy)[:4]), 3, 31)
+def audited_date(fy, kind=OPEN):
+    """OPEN: the 31-March just before the year starts. CLOSE: the last day of the year."""
+    return date(int(str(fy)[:4]) + (kind == CLOSE), 3, 31)
 
 
-def read_workbook(data, name, fy):
-    """Audited balances as at 31-March before `fy`:
+def read_workbook(data, name, fy, kind=OPEN):
+    """Audited balances as at audited_date(fy, kind):
     {file, company, date, total, bad, rows: [{branch, name, group, parent, face, amount}]}"""
-    want = audited_date(fy)
+    want = audited_date(fy, kind)
     try:
         sheets, rows_of = _open(data, name)
     except Exception as e:
@@ -110,7 +119,7 @@ def read_workbook(data, name, fy):
     amt = next((c for c in sorted(dates) if dates[c] == want), None)
     if amt is None:
         have = ", ".join(f"{d:%d-%b-%Y}" for d in sorted(set(dates.values()), reverse=True)) or "none"
-        raise FileProblem(f"The openings of {fy} need balances as at {want:%d-%b-%Y}. "
+        raise FileProblem(f"The {kind} balances of {fy} need the audited figures as at {want:%d-%b-%Y}. "
                           f"This file has: {have}.")
     br, grp, par, face = (col("name of company"), col("system primary"), col("system parent"),
                           col("face grouping", amt))
@@ -151,55 +160,83 @@ def _company(sheets, rows_of):
 
 
 # ── Saved work ───────────────────────────────────────────────────────────────
-def store_path(company, fy):
-    return paths.year_dir(company, fy) / "audited" / "audited_opening.json"
+def store_path(company, fy, kind=OPEN):
+    return paths.year_dir(company, fy) / "audited" / f"audited_{kind}.json"
 
 
-def load(company, fy):
+def load(company, fy, kind=OPEN):
     """Saved balances, links, marks and choices; None when no file was added."""
-    p = store_path(company, fy)
+    p = store_path(company, fy, kind)
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def save(company, fy, st):
-    paths.atomic_write_json(store_path(company, fy), st)
+def save(company, fy, st, kind=OPEN):
+    paths.atomic_write_json(store_path(company, fy, kind), st)
 
 
-def add_file(company, fy, wb):
-    """Keep the balances of `wb`. Links, marks and choices already made stay; in a new
-    year the name links and the ledgers of the reserves line come from the year before."""
-    old = load(company, fy)
+def add_file(company, fy, wb, kind=OPEN):
+    """Keep the balances of `wb`. Links, marks and choices already made stay; the first time
+    the name links and the ledgers of the reserves line come from the other check of the
+    year, else from the year before."""
+    old = load(company, fy, kind)
     if old is None:
         prev = paths.latest_year_before(company, fy)
-        carry = (load(company, prev) if prev else None) or {}
+        carry = next((x for y in (fy, prev) if y for k in (CLOSE, OPEN) if (x := load(company, y, k))), {})
         old = {k: carry[k] for k in ("links", "line", "tolerance") if k in carry}
     st = {"links": {}, "marks": {}, "line": {"add": [], "out": []}, "branches": {}, "tolerance": 1.0,
           **old, "book": wb, "added": datetime.now().strftime("%d-%b-%Y %I:%M %p")}
-    save(company, fy, st)
+    save(company, fy, st, kind)
     return st
 
 
 # ── Tally side ───────────────────────────────────────────────────────────────
-def _master(path):
+def _master(path, kind=OPEN):
     """{exact name: ledger}, amounts debit +; the same name twice is added up."""
     t = pd.read_csv(path, low_memory=False)
-    amt = -pd.to_numeric(t["$OpeningBalance"], errors="coerce").fillna(0.0)
+    bal = {k: -pd.to_numeric(t[f"${k}Balance"], errors="coerce").fillna(0.0) for k in ("Opening", "Closing")}
+    amt = bal["Opening"]
+    if kind == CLOSE:
+        amt = _without_profit(t, bal["Opening"], bal["Closing"])
     out = {}
 
     def c(k):
         return t[k].fillna("").astype(str) if k in t.columns else pd.Series([""] * len(t))
-    for n, g, p, nat, a in zip(c("$Name"), c("$_PrimaryGroup"), c("$Parent"), c("$Nature_Led"), amt):
+    for n, g, p, nat, a, up in zip(c("$Name"), c("$_PrimaryGroup"), c("$Parent"), c("$Nature_Led"), amt,
+                                   bal["Closing"] - bal["Opening"]):
         k = exact(n)
         if not k:
             continue
         if k in out:
             out[k]["amount"] = round(out[k]["amount"] + float(a), 2)
+            out[k]["stock_up"] += float(up)
         else:
             out[k] = {"name": n.strip(), "group": g.strip(), "parent": p.strip(),
-                      "nature": nat.strip().upper(), "amount": round(float(a), 2)}
+                      "nature": nat.strip().upper(), "amount": round(float(a), 2), "stock_up": float(up)}
     return out
+
+
+def _is_stock(group):
+    return exact(group) == "stock-in-hand"
+
+
+def _without_profit(t, op, cl):
+    """Closing balances with the Profit & Loss A/c at its brought-forward amount. Tally's own
+    closing of that ledger holds this year's profit too, stock change included, while the
+    income and expense ledgers are compared one by one."""
+    grp = t["$_PrimaryGroup"].fillna("").astype(str)
+    pl = (t["$Nature_Led"].fillna("").astype(str).str.upper() == "PL") | grp.map(exact).isin(PL_GROUPS)
+    stock = grp.map(_is_stock)
+    acct = t["$Name"].map(loose).isin(PL_NAMES) & ~pl
+    if not acct.any():
+        return cl
+    year = cl[pl].sum() - (cl[stock].sum() - op[stock].sum())      # profit of the year (credit -)
+    # With the profit inside, the balance sheet ledgers add up to zero by themselves.
+    if abs(cl[~pl].sum()) <= abs(cl[~pl].sum() + year):
+        cl = cl.copy()
+        cl[acct.idxmax()] -= year
+    return cl
 
 
 def tally_branches(company, fy):
@@ -242,7 +279,7 @@ def _is_line(row, st, tally=None):
         return True
     if k in line.get("out", []):
         return False
-    if k in ("profitlossac", "profitlossaccount", "profitandlossac", "profitandlossaccount"):
+    if k in PL_NAMES:
         return True
     groups = {loose(x) for r in (row, tally or {}) for x in (r.get("group"), r.get("parent"), r.get("face")) if x}
     if groups & {"reservessurplus", "reservesandsurplus"}:
@@ -255,6 +292,23 @@ def _is_pl(b, t):
     if exact(b["group"]) in PL_GROUPS or (t and (t["nature"] == "PL" or exact(t["group"]) in PL_GROUPS)):
         return True
     return not b["group"] and not t and fs_grouping.face_section(b["face"]) in ("income", "expense")
+
+
+_SECTION = {**{loose(k): v for k, v in fs_grouping.FACE_SECTION.items()},
+            "cashandcashequivalents": "asset"}
+
+
+def _side(b, t):
+    """'BS' or 'P&L': Tally's own nature of the ledger; for one only in Black Horse its
+    group, else the heading it has in the statements. '' = cannot be told."""
+    if t:
+        return "P&L" if _is_pl({"group": ""}, t) else "BS"
+    if exact(b["group"]) in PL_GROUPS:
+        return "P&L"
+    sec = _SECTION.get(loose(b["face"]), "")
+    if sec in ("income", "expense"):
+        return "P&L"
+    return "BS" if sec in ("asset", "liability", "equity") or b["group"] else ""
 
 
 def _pair(bh, tally, links):
@@ -289,6 +343,18 @@ def _pair(bh, tally, links):
     return out, [t for k, t in tally.items() if k not in by]
 
 
+def _stock_role(b, t):
+    """Closing check: 'stock' = under the Inventories heading of the statements, 'change' =
+    the other side of it (Change in Inventories, also Tally's stock ledger at its opening
+    value), '' = any other ledger."""
+    face = loose(b["face"])
+    if face == "inventories":
+        return "stock"
+    if face.startswith("changeininventories") or face.startswith("changesininventories"):
+        return "change"
+    return "stock" if _is_stock(b["group"]) or (t and _is_stock(t["group"])) else ""
+
+
 def _suggest(rows, tol):
     """The likely Tally ledger for each ledger found only in Black Horse: the same
     amount, or nearly the same name. Only shown; the user links."""
@@ -304,7 +370,9 @@ def _suggest(rows, tol):
             r["suggest"] = hit[0]["tally_name"]
 
 
-def _compare(branch, bh, tally, st, links):
+def _compare(branch, bh, tally, st, links, kind=OPEN):
+    close = kind == CLOSE
+    s_parts, s_line, s_tally = [], 0.0, 0.0
     tol = float(st.get("tolerance", 1.0))
     pairs, rest = _pair(bh, tally, links)
     rows, parts, profit, n_pl = [], [], 0.0, 0
@@ -322,15 +390,26 @@ def _compare(branch, bh, tally, st, links):
         rows.append({"id": f"{branch}|{rid}", "branch": branch, "name": name, "audited": a, "tally": t,
                      "diff": 0.0 if ok else diff, "status": status, "mark": "" if ok else m.get("mark", ""),
                      "remark": m.get("remark", ""), "changed": changed and not ok, "group": "", "tally_name": "",
-                     "bh": [], "suggest": "", "line": False, "parts": [], **kw})
+                     "bh": [], "suggest": "", "line": False, "parts": [], "side": "BS", **kw})
 
     for bs, t in pairs:
+        roles = {_stock_role(b, t) for b in bs} if close else set()
+        if "stock" in roles or "change" in roles and (not t or _is_stock(t["group"])):
+            # One line for the whole closing stock, whatever its ledgers are called.
+            a = sum(b["amount"] for b in bs if _stock_role(b, t) == "stock")
+            c = sum(b["amount"] for b in bs if _stock_role(b, t) == "change")
+            s_line += a
+            s_tally += t["amount"] if t else 0.0
+            s_parts.append([bs[0]["name"], a if "stock" in roles else None, t["amount"] if t else None])
+            if c:
+                s_parts.append([f"{bs[0]['name']} (profit and loss side, not compared)", c, None])
+            continue
         amount = sum(b["amount"] for b in bs)
         if any(_is_line(b, st, t) for b in bs):
             a_line += amount
             t_line += t["amount"] if t else 0.0
             parts.append([bs[0]["name"], amount, t["amount"] if t else None])
-        elif any(_is_pl(b, t) for b in bs):
+        elif not close and any(_is_pl(b, t) for b in bs):
             profit += amount
             n_pl += 1
             if t and abs(t["amount"]) > 0.004:
@@ -340,24 +419,31 @@ def _compare(branch, bh, tally, st, links):
             names = list(dict.fromkeys(b["name"] for b in bs))
             add(("T:" + exact(t["name"])) if t else ("B:" + exact(names[0])), " + ".join(names), amount,
                 t["amount"] if t else None, group=bs[0]["group"] or (t["group"] if t else ""),
-                tally_name=t["name"] if t else "", bh=names)
+                tally_name=t["name"] if t else "", bh=names, side=_side(bs[0], t))
     for t in rest:
-        if _is_line(t, st) or t["nature"] == "PL" or exact(t["group"]) in PL_GROUPS:
+        if close and _is_stock(t["group"]):
+            s_tally += t["amount"]
+            s_parts.append([t["name"], None, t["amount"]])
+        elif _is_line(t, st) or not close and (t["nature"] == "PL" or exact(t["group"]) in PL_GROUPS):
             if abs(t["amount"]) > 0.004:
                 t_line += t["amount"]
                 parts.append([t["name"], None, t["amount"]])
         else:
-            add("T:" + exact(t["name"]), t["name"], None, t["amount"], group=t["group"], tally_name=t["name"])
+            add("T:" + exact(t["name"]), t["name"], None, t["amount"], group=t["group"], tally_name=t["name"],
+                side=_side(None, t))
     if n_pl:
         parts.append([f"Net {'loss' if profit > 0 else 'profit'} of {n_pl} income and expense ledgers",
                       round(profit, 2), None])
-    add("LINE", LINE, a_line + profit, t_line, line=True,
-        parts=[p for p in parts if abs(p[1] or 0) > 0.004 or abs(p[2] or 0) > 0.004])
+    def shown(ps):
+        return [p for p in ps if abs(p[1] or 0) > 0.004 or abs(p[2] or 0) > 0.004]
+    add("LINE", LINE_BF if close else LINE, a_line + profit, t_line, line=True, parts=shown(parts))
+    if close:
+        add("STOCK", STOCK, s_line, s_tally, line=True, parts=shown(s_parts), group="Stock-in-Hand")
     _suggest(rows, tol)
     return rows
 
 
-def compare(company, fy, st):
+def compare(company, fy, st, kind=OPEN):
     """{rows, warnings, branches (choices when branch-wise), stems, free: {branch: Tally names}}"""
     book, warn = st["book"], []
     stems = tally_branches(company, fy)
@@ -372,9 +458,9 @@ def compare(company, fy, st):
             mine = [r for r in book["rows"] if pick.get(r["branch"]) == s]
             if not mine:
                 continue
-            t = _master(f)
+            t = _master(f, kind)
             label = s.replace("_", " ")
-            rows += _compare(label, mine, t, st, links.get(label, {}))
+            rows += _compare(label, mine, t, st, links.get(label, {}), kind)
             free[label] = t
         lost = [n or "(no branch name)" for n in names if not pick.get(n)]
         if lost:
@@ -389,12 +475,18 @@ def compare(company, fy, st):
             f = next(iter(stems.values())) if len(stems) == 1 else None
         if f is None:
             return None
-        t = _master(f)
-        rows, free, branches = _compare("", book["rows"], t, st, links.get("", {})), {"": t}, []
+        t = _master(f, kind)
+        rows, free, branches = _compare("", book["rows"], t, st, links.get("", {}), kind), {"": t}, []
     if abs(book["total"]) > 1:
         warn.append(f"The Black Horse balances do not add up to zero: difference {book['total']:,.2f}.")
     if book.get("bad"):
         warn.append("No amount could be read for: " + ", ".join(book["bad"][:8]))
+    if kind == CLOSE:
+        for k, t in free.items():
+            left = sum(x["amount"] - (x["stock_up"] if _is_stock(x["group"]) else 0.0) for x in t.values())
+            if abs(left) > 1:
+                warn.append(f"The Tally ledgers{' of ' + k if k else ''} do not add up to zero: difference {left:,.2f}. "
+                            "Tally may have a difference in opening balances, or stock kept only in stock items.")
     order = {ONLY_BH: 1, DIFFERS: 1, ONLY_TALLY: 1, MATCHED: 2}
     rows.sort(key=lambda r: (order[r["status"]], -abs(r["diff"]), r["name"].lower()))
     return {"rows": rows, "warnings": warn, "branches": branches,
@@ -414,8 +506,27 @@ def summary(rows):
             "closed": sum(r["mark"] in MARKS[1:] and not r["changed"] for r in diff)}
 
 
+def year_complete(company, fy):
+    """Extracted up to 31-March, and that date is over (old extractions carry no date)."""
+    return company_info.is_full_year(company, fy) and date.today() >= audited_date(fy, CLOSE)
+
+
+def overview(company, fy):
+    """[{kind, open, pass, added}] of the checks that have a file, for the Overview page."""
+    out = []
+    for kind in (CLOSE, OPEN):
+        st = load(company, fy, kind)
+        if not st or kind == CLOSE and not year_complete(company, fy):
+            continue
+        r = compare(company, fy, st, kind)
+        if r:
+            s = summary(r["rows"])
+            out.append({"kind": kind, "open": s["open"], "pass": s["pass"], "added": st.get("added", "")})
+    return out
+
+
 # ── Excel ────────────────────────────────────────────────────────────────────
-def excel(company, fy, st, rows, only_entries):
+def excel(company, fy, st, rows, only_entries, kind=OPEN):
     """Differences as a list: the entry Tally needs is in the Debit / Credit columns."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -424,23 +535,23 @@ def excel(company, fy, st, rows, only_entries):
     pick = [r for r in rows if r["status"] != MATCHED and (not only_entries or r["mark"] == MARKS[0])]
     many = any(r["branch"] for r in pick)
     d = date.fromisoformat(st["book"]["date"])
-    head = (["Branch"] if many else []) + ["Ledger", "Group", f"Audited balance {d:%d-%b-%Y}",
-            f"Tally opening {d + timedelta(days=1):%d-%b-%Y}", "Debit needed", "Credit needed"]
+    head = (["Branch"] if many else []) + ["Ledger"] + (["BS / P&L"] if kind == CLOSE else []) + ["Group", f"Audited balance {d:%d-%b-%Y}",
+            f"Tally closing {d:%d-%b-%Y}" if kind == CLOSE else f"Tally opening {d + timedelta(days=1):%d-%b-%Y}", "Debit needed", "Credit needed"]
     head += ["Remark"] if only_entries else ["Result", "Marked as", "Remark"]
     wb = Workbook()
     ws = wb.active
     ws.title = "Entries to pass" if only_entries else "Differences"
     ws.append([company])
-    ws.append([("Entries to be passed in Tally" if only_entries else "Audited balances against Tally openings")
+    ws.append([("Entries to be passed in Tally" if only_entries else f"Audited balances against Tally {kind} balances")
                + f", {fy}. Balances: debit positive, credit negative."])
     ws.append([])
     ws.append(head)
     for r in pick:
         x = r["diff"]
-        line = ([r["branch"]] if many else []) + [r["name"], r["group"], r["audited"], r["tally"],
+        line = ([r["branch"]] if many else []) + [r["name"]] + ([r["side"]] if kind == CLOSE else []) + [r["group"], r["audited"], r["tally"],
                                                    x if x > 0 else None, -x if x < 0 else None]
         ws.append(line + ([r["remark"]] if only_entries else [r["status"], r["mark"], r["remark"]]))
-    n0, last, off = 5, ws.max_row, 1 if many else 0
+    n0, last, off = 5, ws.max_row, (1 if many else 0) + (1 if kind == CLOSE else 0)
     if pick:
         t = last + 2
         ws.cell(t, 1, "Total")
@@ -462,9 +573,11 @@ def excel(company, fy, st, rows, only_entries):
                 c.number_format = _INR_FMT
             if c.row <= last:
                 c.border = Border(bottom=side)
-    for i, w in enumerate(([34] if many else []) + [46, 24, 18, 18, 16, 16] + ([40] if only_entries else [20, 20, 40]), 1):
+    for i, w in enumerate(([34] if many else []) + [46] + ([11] if kind == CLOSE else []) + [24, 18, 18, 16, 16] + ([40] if only_entries else [20, 20, 40]), 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "A5"
+    if pick:
+        ws.auto_filter.ref = f"A4:{get_column_letter(len(head))}{last}"
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()

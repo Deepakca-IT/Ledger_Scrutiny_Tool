@@ -47,6 +47,9 @@ export default function Overview() {
                 {d.findings.slice(0, 8).map((f) => <div className="find" key={f.title}><span>{f.title}</span><b className="num">{f.rows.toLocaleString('en-IN')}</b></div>)}
                 {d.findings.length > 8 && <p className="note">+ {d.findings.length - 8} more checks with exceptions</p>}</>}
             </Card>
+            {d.audited.length > 0 && <Card title="Audited balances" right={<Btn onClick={() => go('opening')}>Open</Btn>}>
+              <table className="plain"><thead><tr><th>Check</th><th className="num">Still to look at</th><th className="num">To be passed</th></tr></thead><tbody>
+                {d.audited.map((a) => <tr key={a.kind}><td>{a.kind === 'closing' ? 'Closing' : 'Opening'}</td><td className="num"><b>{a.open}</b></td><td className="num">{a.pass}</td></tr>)}</tbody></table></Card>}
             {d.msme_amount !== null && <Card title="43B(h) MSME" right={<Btn onClick={() => go('msme')}>Open</Btn>}><p>Disallowed for {at.fy}</p><div className="t-val">{rs(d.msme_amount)}</div></Card>}
           </div>
         </>

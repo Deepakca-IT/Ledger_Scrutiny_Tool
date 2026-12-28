@@ -34,7 +34,7 @@ p { margin: 6px 0; }
 .side .pick { background: transparent; color: #fff; border-color: rgba(255,255,255,.4); background: rgba(255,255,255,.08); width: 100%; flex: none; }
 .side .pick:hover:not(:disabled), .side .pick.open { background: rgba(255,255,255,.12); border-color: #fff; }
 .shell.wide { grid-template-columns: minmax(0, 1fr); }
-.side .grp { font-size: 12px; font-weight: 600; color: #A5CFCA; margin: 7px 0 1px; padding: 3px 9px; background: none; border: 0; border-radius: 9px; cursor: pointer;
+.side .grp { font-size: 15.5px; font-weight: 700; color: #fff; margin: 9px 0 2px; padding: 3px 9px; background: none; border: 0; border-radius: 9px; cursor: pointer;
   display: flex; justify-content: space-between; align-items: center; width: 100%; text-align: left; }
 .side .grp:hover { background: rgba(255,255,255,.1); color: #fff; } .side .grp.has { color: #fff; }
 .side .grp .icon { transition: transform .15s; } .side .grp.shut .icon { transform: rotate(-90deg); }

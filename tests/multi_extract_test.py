@@ -183,6 +183,29 @@ want = {A, B}
 check(set(ct["Branch"]) == want, f"consolidated branches = {sorted(set(ct['Branch']))}")
 check(set(cm["Branch"]) == want and len(cm) == 10, "consolidated master: 2 branches, no previous year")
 
+# 4a. The extraction page joins the branches of a group by itself
+import web_common, web_pages  # noqa: E402,E401
+G2 = "Test Join Group"
+paths.ensure_year(G2, FY)
+web_pages.fs_engine.set_is_group(G2, True)
+at_, say = {"company": G2, "fy": FY}, lambda *a: None
+run_ = {**at_, "pick": [A, B], "replace": True, "upto": "2026-03-31"}
+r = web_pages.extract_xml(run_, say)
+gc = paths.consolidated_dir(G2, FY)
+check(r["ok"] and "Joined 2 branches" in r["next"] and not web_pages.extract_page(at_)["join"]
+      and set(pd.read_csv(gc / "Conso_MasterData.csv")["Branch"]) == {A, B}, "group: joined right after extraction")
+_main, ce.main = ce.main, lambda *a: (_ for _ in ()).throw(PermissionError("file open in Excel"))
+import time as _t; _t.sleep(0.05)  # noqa: E402,E702
+r = web_pages.extract_xml(run_, say)
+ce.main = _main
+check(not r["ok"] and "could not be joined" in r["warnings"][-1] and web_pages.extract_page(at_)["join"],
+      "group: a failed join is told and offered again")
+check(web_pages.consolidate(at_, say)["ok"] and not web_pages.extract_page(at_)["join"], "group: joined on request")
+r = web_pages.extract_xml({"company": one, "fy": FY, "pick": [B], "upto": "2026-03-31"}, say)
+check(r["ok"] and not r.get("next") and not web_pages.extract_page({"company": one, "fy": FY})["join"],
+      "single company: nothing to join")
+shutil.rmtree(paths.BASE / G2)
+
 # 4b. Month-wise stock: one file per branch, stock ledgers only, blank = nil
 for co in (A, B):
     sf = xd / f"{ee.branch_file_stem(co)}_Stock.csv"

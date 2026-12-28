@@ -18,7 +18,7 @@ export default function Dashboards() {
       <Field label="Period"><Pick value={f.period} options={base.data.periods} onChange={(v) => setF({ ...f, period: v })} /></Field>
       {f.period === 'YTD' && <Field label="Up to"><Pick value={f.upto || base.data.months.at(-1)} options={base.data.months} onChange={(v) => setF({ ...f, upto: v })} /></Field>}
       {base.data.branches.length > 0 && <Field label="Branch"><Pick value={f.branch} options={['All branches', ...base.data.branches]} onChange={(v) => setF({ ...f, branch: v })} style={{ maxWidth: 260 }} /></Field>}</>}>
-      <Load q={base}>{(b) => b.empty ? <Msg kind="warn">No consolidated data for this year yet. <button type="button" className="link" onClick={() => go('extract')}>Extract & Consolidate</button></Msg> : <>
+      <Load q={base}>{(b) => b.empty ? <Msg kind="warn">No consolidated data for this year yet. <button type="button" className="link" onClick={() => go('extract')}>Extract from Tally</button></Msg> : <>
         {!b.has_py && <p className="note">No {b.py} data in Audit Lite, so there is no comparison with last year.</p>}
         <Tabs value={tab} onChange={setTab} options={[['sum', 'Executive summary'], ['sales', 'Sales'], ['exp', 'Expenses'], ['pl', 'Monthly P&L']]} />
         {tab === 'sum' && <Summary p={p} />}{tab === 'sales' && <Sales p={p} b={b} />}{tab === 'exp' && <Expenses p={p} />}{tab === 'pl' && <PL p={p} />}

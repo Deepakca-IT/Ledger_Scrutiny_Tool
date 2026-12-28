@@ -17,10 +17,10 @@ import Msme from './pages/Msme.jsx'
 import Clause44 from './pages/Clause44.jsx'
 
 const NAV = [
-  ['Workflow', [['extract', 'Extract & Consolidate', Extract],
+  ['Workflow', [['extract', 'Extract from Tally', Extract],
     ['analysis', 'Analysis', Analysis], ['tdsrules', 'TDS Rules', Rules]]],
   ['Insights', [['dashboards', 'Dashboards', Dashboards]]],
-  ['Audit modules', [['opening', 'Audited Opening Check', Opening], ['scrutiny', 'Ledger Scrutiny', Scrutiny], ['viewer', 'TDS Compliance', Tds],
+  ['Audit modules', [['opening', 'Audited Balance Check', Opening], ['scrutiny', 'Ledger Scrutiny', Scrutiny], ['viewer', 'TDS Compliance', Tds],
     ['related', 'Related Parties', Related], ['contra', 'Contra Balances', Contra],
     ['msme', '43B(h) MSME', Msme], ['clause44', 'Clause 44 (GST)', Clause44]]],
 ]

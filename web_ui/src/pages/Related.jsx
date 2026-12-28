@@ -10,7 +10,7 @@ export default function Related() {
   useDirty(!!work)
   const r = useApi('related_report', shown)
   return <Page title="Related Parties" sub="Balances and transactions with the parties you mark">
-    <Load q={q}>{(d) => { const sel = work || d.selected, f = d.files.includes(file) ? file : d.files[0]; return !d.ledgers.length ? <Msg kind="warn">No ledgers yet. <button type="button" className="link" onClick={() => go('extract')}>Extract & Consolidate</button></Msg> : <>
+    <Load q={q}>{(d) => { const sel = work || d.selected, f = d.files.includes(file) ? file : d.files[0]; return !d.ledgers.length ? <Msg kind="warn">No ledgers yet. <button type="button" className="link" onClick={() => go('extract')}>Extract from Tally</button></Msg> : <>
       <Card title="Parties"><div className="form"><Multi label="Related party ledgers" options={d.ledgers} value={sel} onChange={setWork} placeholder="Choose…" />
         <Act disabled={!work} run={async () => { const x = await api('related_save', { ...at, selected: sel }); setWork(null); await q.reload(); return x }}>Save selection</Act>
         {d.files.length > 0 && <Field label="Analysis run"><Pick value={f} options={d.files} onChange={setFile} /></Field>}

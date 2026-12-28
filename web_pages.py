@@ -6,16 +6,19 @@ import json
 import os
 import re
 import shutil
+import traceback
 from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
+import audited_opening
 import auto_sync
 import company_info
 import dashboard_engine as de
 import fs_engine
 import fs_grouping
+import overview_engine
 import paths
 import profile_engine
 import tds_engine
@@ -311,10 +314,24 @@ def autosync_remove(p):
     return {"message": "Windows schedule removed (settings kept)."}
 
 
+def _audited_card(c, fy, sig):
+    """(module card, results) of the Audited Balance Check; the old screen has no such page."""
+    m = {"key": "opening", "label": "Audited Balance Check", "done": None, "when": "", "page": "opening",
+         "detail": "Black Horse file not added yet"}
+    try:
+        res = cached("audited", (c, fy), sig, lambda: audited_opening.overview(c, fy))
+    except Exception as e:           # never break the overview
+        return {**m, "detail": f"Could not read: {e}"}, []
+    if res:
+        m.update(done=not any(r["open"] for r in res), when=f"File added {res[0]['added']}",
+                 detail=" · ".join(f"{r['kind'].capitalize()}: " + (f"{r['open']} to look at" if r["open"] else "nothing left")
+                                   for r in res))
+    return m, res
+
+
 # ══ Overview ═════════════════════════════════════════════════════════════════
 @api("overview")
 def overview(p):
-    import overview_engine
     from engines.ls_engine import SCRUTINY_REMARKS
     c, fy = ctx(p)
     grp = fs_engine.get_is_group(c)
@@ -323,6 +340,7 @@ def overview(p):
     ov = cached("overview", (c, fy, grp), sig, lambda: overview_engine.status(c, fy, grp))
     sc = next((s for s in ov["steps"] if s["key"] == "scrutiny"), None) or {}
     flagged = sorted([x for x in sc.get("counts") or [] if x[1] > 0], key=lambda x: -x[1])
+    card, audited = _audited_card(c, fy, (sig, dir_sig(paths.year_dir(c, fy) / "audited"), date.today().isoformat()))
     msme = next((m for m in ov["modules"] if m["key"] == "msme"), None) or {}
     keep = ("key", "label", "done", "when", "detail", "page")
     sync = None
@@ -332,12 +350,12 @@ def overview(p):
     except Exception:
         pass
     return {"steps": [{k: s.get(k) for k in keep} for s in ov["steps"]],
-            "modules": [{k: m.get(k) for k in keep} for m in ov["modules"]],
+            "modules": [{k: m.get(k) for k in keep} for m in [card, *ov["modules"]]],
             "next": {k: ov["next"].get(k) for k in keep} if ov["next"] else None,
             "scrutiny_run": bool(sc.get("counts")),
             "findings": [{"title": SCRUTINY_REMARKS.get(n, {}).get("title", n.replace("_", " ")),
                           "rows": k} for n, k in flagged],
-            "msme_amount": num(msme.get("amount")), "sync": sync}
+            "msme_amount": num(msme.get("amount")), "audited": audited, "sync": sync}
 
 
 # ══ Dashboards ═══════════════════════════════════════════════════════════════
@@ -401,7 +419,7 @@ class _Dash:
 def _dash(p):
     d = _Dash(p)
     if d.empty:
-        raise UserError("No consolidated data for this year yet. Extract (and consolidate) first.")
+        raise UserError("No consolidated data for this year yet. Extract from Tally first.")
     return d
 
 
@@ -612,7 +630,8 @@ def extract_page(p):
     return {"info": company_info.get_company_info(c, fy),
             "min": f"{y}-04-01", "max": end.isoformat(),
             "upto": max(min(date.today(), end), date(y, 4, 1)).isoformat(),
-            "existing": extract_engine.list_existing_branches(c, fy)}
+            "existing": extract_engine.list_existing_branches(c, fy),
+            "join": fs_engine.get_is_group(c) and not overview_engine.branches_joined(c, fy)}
 
 
 def open_companies():
@@ -639,12 +658,12 @@ def tally_companies(p):
     return {"companies": cos, "default": pick}
 
 
-def _extract_result(r, group, noun):
+def _extract_result(r, noun):
     n = len(r["branches"])
     return {"ok": bool(n), "seconds": r["seconds"],
             "message": f"Extracted {n} {noun[0] if n == 1 else noun[1]} in {r['seconds']} seconds",
             "lines": [f"{co}: {t:,} lines, {led:,} ledgers" for co, _s, t, led in r["branches"]],
-            "warnings": r["warnings"], "next": "Next: Run consolidation." if group else ""}
+            "warnings": list(r["warnings"])}
 
 
 @job("extract_xml")
@@ -660,18 +679,29 @@ def extract_xml(p, progress):
                                 upto=date.fromisoformat(p["upto"]), progress=progress)
     if r["branches"]:            # remembered for the next run and auto-sync
         company_info.save_company_selection(c, fy, pick)
-    return _extract_result(r, grp, ("company", "companies"))
+    out = _extract_result(r, ("company", "companies"))
+    if grp and r["branches"]:    # joined at once; if that fails, the page offers it again
+        progress("Joining the branches", 1.0)
+        try:
+            br = _join_branches(c, fy)
+            out["next"] = f"Joined {len(br)} branch{'' if len(br) == 1 else 'es'}: " + "; ".join(b.replace("_", " ") for b in br)
+        except Exception as e:
+            traceback.print_exc()
+            out["ok"] = False
+            out["warnings"].append(f"The branches were extracted but could not be joined: {e}")
+    return out
+
+
+def _join_branches(c, fy):
+    """Consolidate every extracted branch of a group. Returns the branch names."""
+    from engines import consolidate_engine
+    consolidate_engine.main(c, fy)
+    return sorted(f.name[:-len("_Transactions.csv")] for f in paths.extracted_dir(c, fy).glob("*_Transactions.csv"))
 
 
 @job("consolidate")
 def consolidate(p, progress):
-    from engines import consolidate_engine
-    c, fy = ctx(p)
-    consolidate_engine.main(c, fy)
-    d = paths.extracted_dir(c, fy)
-    br = sorted(f.name[:-len("_Transactions.csv")] for f in d.glob("*_Transactions.csv"))
-    return {"ok": True, "message": "Consolidation completed", "branches": br,
-            "when": datetime.now().strftime("%d-%b-%Y %I:%M %p")}
+    return {"ok": True, "message": f"Branches joined: {len(_join_branches(*ctx(p)))}"}
 
 
 # ══ Analysis ═════════════════════════════════════════════════════════════════
@@ -711,7 +741,7 @@ def analysis_choose(p):
     c, fy = ctx(p)
     opts, csvs = filter_options(c, fy), _csvs(c, fy)
     if not opts or not csvs:
-        raise UserError("Run consolidation first.")
+        raise UserError("No joined data yet. Open Extract from Tally.")
     led, pt, par = cached("selection", (c, fy), tuple(os.path.getmtime(f) for f in csvs),
                           lambda: tds_engine.selection_data(csvs), keep=4)
     tds, gst, exc, new = company_info.effective_tax_selection(c, fy, opts)
@@ -752,7 +782,7 @@ def run_analysis(p, progress):
         raise UserError("Select at least one report.")
     csvs, opts = _csvs(c, fy), filter_options(c, fy)
     if not csvs:
-        raise UserError("No consolidated files found. Run consolidation first.")
+        raise UserError("No data for this year yet. Extract from Tally first.")
     is_tds = "Final_Merged_Report" in reports
     needs_winman = is_tds and not p.get("no_winman")
     tds = gst = exc = None
@@ -765,7 +795,7 @@ def run_analysis(p, progress):
     if needs_winman and not p.get("winman"):
         raise UserError("Choose the Winman file, or tick Run without Winman.")
     if is_tds and not expenses:
-        raise UserError("No expense ledgers found. Run consolidation first.")
+        raise UserError("No expense ledgers found. Extract from Tally first.")
     tmp = None
     if needs_winman:
         name, data = upload_bytes(p["winman"])
